@@ -1,0 +1,155 @@
+/* 基础样式重置 */
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: "Noto Sans SC", "Microsoft YaHei", "PingFang SC", sans-serif;
+    background: transparent;
+}
+
+/* 卡片容器 */
+.card {
+    /* 移除固定宽度，由 viewport 决定 */
+    width: auto;
+    background: linear-gradient(135deg, #1a1a2e 0%, #16213e 100%);
+    /* 移除圆角和阴影以消除白边 */
+    border-radius: 0;
+    padding: 20px;
+    color: #ffffff;
+    position: relative;
+    /* 确保最小高度覆盖全图 */
+    min-height: 100vh;
+}
+
+/* 平台标签 */
+.platform-tag {
+    display: inline-block;
+    padding: 4px 12px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: bold;
+    letter-spacing: 1px;
+    margin-bottom: 16px;
+}
+
+/* 卡片主体 */
+.card-body {
+    display: flex;
+    gap: 16px;
+}
+
+/* 预览图 */
+.preview {
+    flex-shrink: 0;
+    width: 150px;
+    height: 150px;
+    border-radius: 12px;
+    overflow: hidden;
+    background: #0f0f23;
+}
+
+.preview img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+/* 内容区 */
+.content {
+    flex: 1;
+    min-width: 0;
+}
+
+.title {
+    font-size: 18px;
+    font-weight: 600;
+    line-height: 1.4;
+    margin-bottom: 8px;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+}
+
+.author {
+    font-size: 14px;
+    color: #a0a0a0;
+    margin-bottom: 8px;
+}
+
+.description {
+    font-size: 13px;
+    color: #808080;
+    line-height: 1.5;
+    margin-bottom: 12px;
+    overflow: hidden;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+}
+
+/* 统计信息 */
+.stats {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-bottom: 10px;
+}
+
+.stat {
+    font-size: 13px;
+}
+
+.stat.likes {
+    color: #ff6b6b;
+}
+
+.stat.views {
+    color: #69db7c;
+}
+
+.stat.retweets {
+    color: #74c0fc;
+}
+
+.stat.rating {
+    color: #ffd43b;
+}
+
+/* 标签 */
+.tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-bottom: 10px;
+}
+
+.tag {
+    font-size: 11px;
+    color: #74c0fc;
+    background: rgba(116, 192, 252, 0.15);
+    padding: 2px 8px;
+    border-radius: 4px;
+}
+
+/* 媒体数量 */
+.media-count {
+    font-size: 13px;
+    color: #74c0fc;
+}
+
+/* 底部链接 */
+.footer {
+    margin-top: 16px;
+    padding-top: 12px;
+    border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.url {
+    font-size: 11px;
+    color: #666666;
+    word-break: break-all;
+}

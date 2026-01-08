@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <link rel="stylesheet" href="card.css">
+</head>
+<body>
+    <div class="card">
+        <!-- 平台标签 -->
+        <div class="platform-tag" style="background-color: {{ platform_color }}">
+            {{ platform }}
+        </div>
+
+        <div class="card-body">
+            <!-- 预览图 -->
+            {% if preview_image %}
+            <div class="preview">
+                <img src="{{ preview_image }}" alt="预览图">
+            </div>
+            {% endif %}
+
+            <!-- 内容区 -->
+            <div class="content">
+                <h2 class="title">{{ title }}</h2>
+                <p class="author">👤 {{ author }}</p>
+                {% if description %}
+                <p class="description">{{ description }}</p>
+                {% endif %}
+
+                <!-- 统计信息 -->
+                <div class="stats">
+                    {% if likes %}
+                    <span class="stat likes">❤️ {{ likes }}</span>
+                    {% endif %}
+                    {% if views %}
+                    <span class="stat views">👁️ {{ views }}</span>
+                    {% endif %}
+                    {% if retweets %}
+                    <span class="stat retweets">🔁 {{ retweets }}</span>
+                    {% endif %}
+                    {% if rating %}
+                    <span class="stat rating">⭐ {{ rating }}</span>
+                    {% endif %}
+                </div>
+
+                <!-- 标签 -->
+                {% if tags %}
+                <div class="tags">
+                    {% for tag in tags %}
+                    <span class="tag">#{{ tag }}</span>
+                    {% endfor %}
+                </div>
+                {% endif %}
+
+                <!-- 媒体数量 -->
+                {% if media_count > 0 %}
+                <p class="media-count">📎 {{ media_count }} 个媒体文件</p>
+                {% endif %}
+            </div>
+        </div>
+
+        <!-- 底部链接 -->
+        <div class="footer">
+            <span class="url">🔗 {{ url[:60] }}{% if url|length > 60 %}...{% endif %}</span>
+        </div>
+    </div>
+</body>
+</html>

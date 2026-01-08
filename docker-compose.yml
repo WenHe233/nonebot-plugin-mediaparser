@@ -1,0 +1,39 @@
+services:
+  # Nonebot 机器人服务
+  nonebot:
+    build: .
+    container_name: nonebot-media-parser
+    restart: unless-stopped
+    environment:
+      # ===== Nonebot 基础配置 =====
+      - DRIVER=~fastapi+~httpx+~websockets
+      - HOST=0.0.0.0
+      - PORT=8080
+      - LOG_LEVEL=INFO
+      # 媒体解析器配置请在 .env 文件中设置
+
+    volumes:
+      # 持久化数据目录
+      - ./data:/app/data
+      # 配置文件（.env 中的配置会覆盖上面的 environment）
+      - ./.env:/app/.env:ro
+    ports:
+      - "18080:8080"
+    networks:
+      - bot-network
+  # OneBot 实现（以 go-cqhttp 为例）
+  # 如果您使用其他 OneBot 实现，请相应修改
+  # gocq:
+  #   image: ghcr.io/mrs4s/go-cqhttp:master
+  #   container_name: go-cqhttp
+  #   restart: unless-stopped
+  #   volumes:
+  #     - ./gocq:/data
+  #   depends_on:
+  #     - nonebot
+  #   networks:
+  #     - bot-network
+
+networks:
+  bot-network:
+    driver: bridge
