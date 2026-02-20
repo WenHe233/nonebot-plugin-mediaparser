@@ -144,9 +144,32 @@ class NgaParser(BaseParser):
         async with httpx.AsyncClient(
             timeout=timeout,
             headers=self.HEADERS,
+            follow_redirects=True,
         ) as client:
-            url = f"{self.API_BASE}/read.php?tid={resource_id}&lite=js&v2"
-            response = await client.get(url)
+            # 第一步：访问帖子页面获取 session cookie
+            page_url = f"{self.API_BASE}/read.php?tid={resource_id}"
+            try:
+                await client.get(page_url)
+            except Exception:
+                pass  # cookie 获取失败也继续尝试
+
+            # 第二步：使用已有 cookie 请求 lite API
+            api_url = f"{self.API_BASE}/read.php?tid={resource_id}&lite=js&v2"
+            response = await client.get(api_url)
+
+            # 如果主域名 403，尝试备用域名
+            if response.status_code == 403:
+                for fallback in ["https://nga.178.com", "https://bbs.nga.cn"]:
+                    try:
+                        fb_page = f"{fallback}/read.php?tid={resource_id}"
+                        await client.get(fb_page)
+                        fb_api = f"{fallback}/read.php?tid={resource_id}&lite=js&v2"
+                        response = await client.get(fb_api)
+                        if response.status_code != 403:
+                            break
+                    except Exception:
+                        continue
+
             response.raise_for_status()
 
             # NGA 使用 GBK 编码
