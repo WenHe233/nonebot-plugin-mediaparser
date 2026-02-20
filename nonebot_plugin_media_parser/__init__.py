@@ -176,8 +176,8 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                         media_info, preview_image_url=media_info.thumbnail
                     )
                     messages_to_send.append(MessageSegment.image(card_image))
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.error(f"[MediaParser] 卡片生成失败 ({platform}): {e}")
 
             # E-hentai 额外发送标题文字（方便复制）
             if platform == "ehentai" and media_info.title:
@@ -192,8 +192,8 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                         msg_segment = await process_media_file(file, config)
                         if msg_segment:
                             messages_to_send.append(msg_segment)
-                except Exception:
-                    pass
+                except Exception as e:
+                    logger.error(f"[MediaParser] 媒体下载失败 ({platform}): {e}")
 
             # 发送消息
             if not messages_to_send:
@@ -222,6 +222,6 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                     except Exception:
                         pass
 
-        except Exception:
+        except Exception as e:
             # 解析失败
-            pass
+            logger.error(f"[MediaParser] 解析失败 ({platform}/{resource_id}): {e}")

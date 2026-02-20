@@ -59,10 +59,21 @@ class NgaParser(BaseParser):
 
     def _parse_response(self, text: str) -> dict:
         """解析 NGA API 响应（JS 格式 → dict）"""
+        # 去掉可能的 BOM 和首尾空白
+        text = text.strip().lstrip("\ufeff")
+
         # 去掉 JS 前缀: window.script_muti_get_var_store=
         prefix = "window.script_muti_get_var_store="
         if text.startswith(prefix):
             text = text[len(prefix):]
+        else:
+            # 尝试找到 JSON 开始的位置
+            idx = text.find("{")
+            if idx >= 0:
+                text = text[idx:]
+            else:
+                logger.error(f"[NgaParser] Unexpected response format: {text[:200]}")
+                raise ValueError("NGA API 返回格式异常")
 
         return json.loads(text)
 
@@ -150,9 +161,9 @@ class NgaParser(BaseParser):
         forum_info = inner.get("__F", {})
         forum_name = forum_info.get("name", "")
 
-        # 首楼内容（__R 的 key "0" 即为主楼）
+        # 首楼内容（__R 的 key "0" 或 0 即为主楼）
         posts = inner.get("__R", {})
-        first_post = posts.get("0", {})
+        first_post = posts.get("0") or posts.get(0) or {}
         raw_content = first_post.get("content", "")
         post_date = first_post.get("postdate", "")
 
