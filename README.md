@@ -1,16 +1,18 @@
 # Nonebot 媒体解析插件
 
-自动解析 Twitter、Pixiv、E-hentai 链接，生成预览卡片并发送媒体文件。
+自动解析 Twitter、Pixiv、E-hentai、NGA 链接，生成预览卡片并发送媒体文件。
 
 ## 功能特性
 
-- 🐦 **Twitter/X 解析**：支持推文、视频、动图解析
+- 🐦 **Twitter/X 解析**：支持推文、视频、动图、引用推文 (QRT)、回复解析，原生深色主题卡片
 - 🎨 **Pixiv 解析**：支持插画、多图、Ugoira 动图（自动转 GIF）
-- 📚 **E-hentai 解析**：支持画廊解析（支持 Cookies 访问 exhentai/赞助画廊）
-- 🖼️ **预览卡片**：自适应宽度、精美排版、支持 dark mode 风格
-- 📦 **合并转发**：可配置合并转发模式，避免刷屏
+- 📚 **E-hentai 解析**：支持画廊解析（支持 Cookies 访问 exhentai/赞助画廊），优先显示日文标题
+- 💬 **NGA 解析**：支持帖子解析，显示首楼内容、附件图片，NGA 风格深色卡片
+- 🖼️ **预览卡片**：各平台专属模板 + 通用模板，自适应宽度
+- 📦 **合并转发**：可配置合并转发模式，避免刷屏（含超时保护，防止大文件重复发送）
 - 🔒 **防屏蔽处理**：自动修改文件哈希，降低屏蔽风险
 - ⚙️ **灵活配置**：支持模块开关、黑白名单、GIF 转换开关等
+- 🧩 **高可扩展性**：统一解析器接口，添加新平台仅需 4 步
 
 ## 安装
 
@@ -67,6 +69,7 @@
 MEDIA_PARSER_TWITTER_ENABLED=true
 MEDIA_PARSER_PIXIV_ENABLED=true
 MEDIA_PARSER_EHENTAI_ENABLED=false
+MEDIA_PARSER_NGA_ENABLED=true
 
 # 群组控制（whitelist / blacklist）
 MEDIA_PARSER_GROUP_MODE=blacklist
@@ -92,9 +95,10 @@ MEDIA_PARSER_EHENTAI_COOKIES=
 
 直接发送支持的链接即可自动解析：
 
-- **Twitter**：`https://twitter.com/user/status/123456789` 或 `https://x.com/...`
-- **Pixiv**：`https://www.pixiv.net/artworks/123456789`
-- **E-hentai**：`https://e-hentai.org/g/123456/abcdef1234/`
+- **Twitter**：`https://twitter.com/user/status/123456789` 或 `https://x.com/...`（支持 vxtwitter / fxtwitter / fixupx 链接）
+- **Pixiv**：`https://www.pixiv.net/artworks/123456789`（支持 phixiv 镜像链接）
+- **E-hentai**：`https://e-hentai.org/g/123456/abcdef1234/`（支持 exhentai）
+- **NGA**：`https://bbs.nga.cn/read.php?tid=12345678`（支持 ngabbs.com / nga.178.com）
 
 ## 项目结构
 
@@ -106,14 +110,102 @@ nonebot-plugin-media-parser/
 ├── docker-compose.yml              # Docker 编排
 ├── .env.example                    # 配置示例
 └── nonebot_plugin_media_parser/
-    ├── __init__.py                 # 插件入口
+    ├── __init__.py                 # 插件入口 & 消息处理
     ├── config.py                   # 配置模型
-    ├── core/                       # 核心模块
-    ├── parsers/                    # 平台解析器
-    ├── models/                     # 数据模型
-    ├── templates/                  # 卡片模板
-    └── utils/                      # 工具函数
+    ├── core/
+    │   ├── card_generator.py       # 卡片生成（模板路由）
+    │   ├── link_router.py          # 链接识别 & 解析器路由
+    │   ├── media_processor.py      # 哈希修改 & 文件处理
+    │   └── permission.py           # 权限 & 平台开关检查
+    ├── parsers/
+    │   ├── base.py                 # 解析器基类
+    │   ├── twitter.py              # Twitter 解析器
+    │   ├── pixiv.py                # Pixiv 解析器
+    │   ├── ehentai.py              # E-hentai 解析器
+    │   └── nga.py                  # NGA 解析器
+    ├── models/
+    │   └── media.py                # MediaInfo / MediaFile 数据模型
+    ├── templates/
+    │   ├── card.html.jinja2        # 通用卡片模板
+    │   ├── card.css
+    │   ├── twitter_card.html.jinja2 # Twitter 专用模板
+    │   ├── twitter_card.css
+    │   ├── nga_card.html.jinja2    # NGA 专用模板
+    │   └── nga_card.css
+    └── utils/
+        └── video.py                # MP4 → GIF 转换
 ```
+
+## 添加新平台解析
+
+本插件采用统一的解析器接口设计，添加一个新平台只需以下 4 步：
+
+### 1. 创建解析器
+
+在 `parsers/` 目录下新建文件，继承 `BaseParser` 并实现两个方法：
+
+```python
+# parsers/mysite.py
+from ..models.media import MediaFile, MediaInfo
+from .base import BaseParser
+
+class MySiteParser(BaseParser):
+    platform = "mysite"
+
+    async def parse(self, resource_id: str) -> MediaInfo:
+        """调用 API 获取数据，返回统一的 MediaInfo"""
+        # 请求 API、解析数据...
+        return MediaInfo(
+            platform=self.platform,
+            resource_id=resource_id,
+            url=f"https://mysite.com/{resource_id}",
+            title="...",
+            description="...",
+            author="...",
+            # ... 更多字段见 models/media.py
+        )
+
+    async def download_media(self, media_info: MediaInfo) -> list[MediaFile]:
+        """下载媒体文件，返回 MediaFile 列表"""
+        # 下载文件...
+        return [MediaFile(filename="...", data=b"...", media_type="image")]
+```
+
+### 2. 注册链接路由
+
+在 `core/link_router.py` 中添加 URL 匹配正则和解析器映射：
+
+```python
+# PATTERNS 字典中添加
+"mysite": [
+    re.compile(r"(?:https?://)?(?:www\.)?mysite\.com/post/(\d+)"),
+],
+
+# _get_parser_map() 中添加
+from ..parsers.mysite import MySiteParser
+cls._parser_map["mysite"] = MySiteParser
+```
+
+### 3. 添加配置开关
+
+```python
+# config.py — 添加配置项
+media_parser_mysite_enabled: bool = True
+
+# core/permission.py — 添加到 platform_config_map
+"mysite": self.config.media_parser_mysite_enabled,
+```
+
+### 4.（可选）创建专用卡片模板
+
+如果通用模板无法满足需求，可以在 `templates/` 下新建专用模板，并在 `card_generator.py` 的 `generate()` 方法中添加平台路由：
+
+```python
+if media_info.platform == "mysite":
+    return await self._generate_mysite(media_info)
+```
+
+> 如果不需要专用模板，通用模板会自动处理标题、描述、作者、统计数据、标签等常见字段，无需额外改动。
 
 ## 许可证
 
