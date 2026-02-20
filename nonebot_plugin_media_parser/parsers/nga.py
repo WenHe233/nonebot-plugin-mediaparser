@@ -20,8 +20,21 @@ class NgaParser(BaseParser):
     """NGA 论坛解析器"""
 
     platform = "nga"
-    API_BASE = "https://bbs.nga.cn"
+    API_BASE = "https://ngabbs.com"
     ATTACH_BASE = "https://img.nga.178.com/attachments"
+
+    # 完整浏览器请求头（NGA 对请求头校验严格）
+    HEADERS = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
+        "Accept-Encoding": "gzip, deflate, br",
+        "Referer": "https://ngabbs.com/",
+        "Connection": "keep-alive",
+        "Sec-Fetch-Dest": "document",
+        "Sec-Fetch-Mode": "navigate",
+        "Sec-Fetch-Site": "same-origin",
+    }
 
     # BBCode 标签清理正则
     _BBCODE_PATTERNS = [
@@ -130,10 +143,7 @@ class NgaParser(BaseParser):
 
         async with httpx.AsyncClient(
             timeout=timeout,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Referer": "https://bbs.nga.cn/",
-            },
+            headers=self.HEADERS,
         ) as client:
             url = f"{self.API_BASE}/read.php?tid={resource_id}&lite=js&v2"
             response = await client.get(url)
@@ -213,10 +223,7 @@ class NgaParser(BaseParser):
         files = []
         async with httpx.AsyncClient(
             timeout=timeout,
-            headers={
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Referer": "https://bbs.nga.cn/",
-            },
+            headers=self.HEADERS,
         ) as client:
             for idx, media in enumerate(media_info.media_urls):
                 try:
