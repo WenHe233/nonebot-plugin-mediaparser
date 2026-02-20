@@ -4,6 +4,7 @@
 使用 nonebot-plugin-htmlrender 生成预览卡片
 """
 
+from datetime import datetime
 from pathlib import Path
 
 from nonebot import require
@@ -49,7 +50,17 @@ class CardGenerator:
         返回:
             卡片图片的 bytes (PNG)
         """
-        # 准备模板数据
+        # 推特平台使用专用模板
+        if media_info.platform == "twitter":
+            return await self._generate_twitter(media_info, preview_image_url)
+
+        # 其他平台使用通用模板
+        return await self._generate_generic(media_info, preview_image_url)
+
+    async def _generate_generic(
+        self, media_info: MediaInfo, preview_image_url: str | None = None
+    ) -> bytes:
+        """生成通用预览卡片"""
         template_data = {
             "platform": self.PLATFORM_NAMES.get(
                 media_info.platform, media_info.platform.upper()
@@ -57,29 +68,68 @@ class CardGenerator:
             "platform_color": self.PLATFORM_COLORS.get(
                 media_info.platform, "#666666"
             ),
-            "title": self._truncate(media_info.title, 50),
+            "title": media_info.title,
             "author": media_info.author,
-            "description": self._truncate(media_info.description, 100),
+            "description": media_info.description,
             "likes": self._format_number(media_info.likes),
             "views": self._format_number(media_info.views),
             "retweets": self._format_number(media_info.retweets),
             "media_count": media_info.media_count,
             "url": media_info.url,
             "preview_image": preview_image_url,
-            "tags": media_info.tags[:5],  # 最多显示5个标签
+            "tags": media_info.tags[:5],
             "rating": media_info.rating,
         }
 
-        # 使用 template_to_pic 生成图片
         pic = await template_to_pic(
             template_path=str(self.template_path),
             template_name="card.html.jinja2",
             templates=template_data,
             pages={
-                "viewport": {"width": 480, "height": 10},  # 宽度 480，高度自适应
+                "viewport": {"width": 480, "height": 10},
                 "base_url": f"file://{self.template_path}",
             },
-            wait=2,  # 等待渲染
+            wait=2,
+        )
+        return pic
+
+    async def _generate_twitter(
+        self, media_info: MediaInfo, preview_image_url: str | None = None
+    ) -> bytes:
+        """生成推特专用卡片"""
+        # 格式化引用推文的日期
+        qt_data = media_info.quote_tweet
+        if qt_data and qt_data.get("date"):
+            qt_data["date_formatted"] = self._format_date(qt_data["date"])
+
+        template_data = {
+            "author": media_info.author,
+            "handle": media_info.author_id,
+            "user_avatar": media_info.user_avatar,
+            "text": media_info.description,
+            "date_formatted": self._format_date(media_info.date),
+            "likes": self._format_number(media_info.likes),
+            "retweets": self._format_number(media_info.retweets),
+            "replies_count": self._format_number(media_info.replies_count),
+            "url": media_info.url,
+            "preview_image": preview_image_url,
+            "media_urls": media_info.media_urls,
+            # 引用推文
+            "quote_tweet": qt_data,
+            # 回复信息
+            "reply_to_user": media_info.reply_to_user,
+            "reply_to_tweet": media_info.reply_to_tweet,
+        }
+
+        pic = await template_to_pic(
+            template_path=str(self.template_path),
+            template_name="twitter_card.html.jinja2",
+            templates=template_data,
+            pages={
+                "viewport": {"width": 500, "height": 10},
+                "base_url": f"file://{self.template_path}",
+            },
+            wait=2,
         )
         return pic
 
@@ -95,12 +145,24 @@ class CardGenerator:
         return str(num)
 
     @staticmethod
-    def _truncate(text: str, max_length: int) -> str:
-        """截断文本"""
+    def _format_date(date_str: str) -> str:
+        """格式化日期（Twitter 格式 -> 可读格式）"""
+        if not date_str:
+            return ""
+        try:
+            # VxTwitter 日期格式: "Thu Feb 19 17:28:52 +0000 2026"
+            dt = datetime.strptime(date_str, "%a %b %d %H:%M:%S %z %Y")
+            # 转为东八区
+            from datetime import timezone, timedelta
+            dt_cst = dt.astimezone(timezone(timedelta(hours=8)))
+            return dt_cst.strftime("%H:%M · %Y年%m月%d日")
+        except (ValueError, TypeError):
+            return date_str
+
+    @staticmethod
+    def _truncate(text: str, max_length: int = 0) -> str:
+        """处理文本（保留换行）"""
         if not text:
             return ""
-        # 移除换行符
-        text = text.replace("\n", " ").replace("\r", "")
-        if len(text) > max_length:
-            return text[:max_length] + "..."
         return text
+

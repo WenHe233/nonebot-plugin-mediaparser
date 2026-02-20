@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <link rel="stylesheet" href="twitter_card.css">
+</head>
+<body>
+    <div class="tweet-card">
+        <!-- 头部：头像 + 用户信息 + X logo -->
+        <div class="tweet-header">
+            {% if user_avatar %}
+            <img class="avatar" src="{{ user_avatar }}" alt="avatar">
+            {% endif %}
+            <div class="user-info">
+                <span class="display-name">{{ author }}</span>
+                <span class="handle">@{{ handle }}</span>
+            </div>
+            <span class="x-logo">𝕏</span>
+        </div>
+
+        <!-- 回复上下文（如果是回复） -->
+        {% if reply_to_user %}
+        <div class="reply-context">
+            返信先 <a>@{{ reply_to_user }}</a>
+        </div>
+        {% endif %}
+
+        <!-- 推文正文 -->
+        {% if text %}
+        <div class="tweet-text">{{ text }}</div>
+        {% endif %}
+
+        <!-- 媒体预览 -->
+        {% if preview_image %}
+            {% if media_urls and media_urls|length > 1 %}
+            <!-- 多图网格 -->
+            <div class="media-grid grid-{{ [media_urls|length, 4]|min }}">
+                {% for media in media_urls[:4] %}
+                <img src="{{ media.thumbnail or media.url }}" alt="media">
+                {% endfor %}
+            </div>
+            {% else %}
+            <div class="tweet-media">
+                <img src="{{ preview_image }}" alt="media">
+            </div>
+            {% endif %}
+        {% endif %}
+
+        <!-- 引用推文 (Quote Tweet) -->
+        {% if quote_tweet %}
+        <div class="quoted-tweet">
+            <div class="qt-header">
+                {% if quote_tweet.user_avatar %}
+                <img class="qt-avatar" src="{{ quote_tweet.user_avatar }}" alt="">
+                {% endif %}
+                <span class="qt-name">{{ quote_tweet.user_name }}</span>
+                <span class="qt-handle">@{{ quote_tweet.user_screen_name }}</span>
+                {% if quote_tweet.date %}
+                <span class="qt-date">· {{ quote_tweet.date_formatted }}</span>
+                {% endif %}
+            </div>
+            {% if quote_tweet.text %}
+            <div class="qt-text">{{ quote_tweet.text }}</div>
+            {% endif %}
+            {% if quote_tweet.thumbnail %}
+            <div class="qt-media">
+                <img src="{{ quote_tweet.thumbnail }}" alt="quoted media">
+            </div>
+            {% endif %}
+        </div>
+        {% endif %}
+
+        <!-- 被回复的原推（如果是回复） -->
+        {% if reply_to_tweet %}
+        <div class="reply-original">
+            <div class="ro-header">
+                {% if reply_to_tweet.user_avatar %}
+                <img class="ro-avatar" src="{{ reply_to_tweet.user_avatar }}" alt="">
+                {% endif %}
+                <span class="ro-name">{{ reply_to_tweet.user_name }}</span>
+                <span class="ro-handle">@{{ reply_to_tweet.user_screen_name }}</span>
+            </div>
+            {% if reply_to_tweet.text %}
+            <div class="ro-text">{{ reply_to_tweet.text }}</div>
+            {% endif %}
+            {% if reply_to_tweet.thumbnail %}
+            <div class="ro-media">
+                <img src="{{ reply_to_tweet.thumbnail }}" alt="original media">
+            </div>
+            {% endif %}
+        </div>
+        {% endif %}
+
+        <!-- 发布日期 -->
+        {% if date_formatted %}
+        <div class="tweet-date">{{ date_formatted }}</div>
+        {% endif %}
+
+        <!-- 互动统计栏 -->
+        <div class="tweet-stats">
+            {% if replies_count %}
+            <div class="stat-item">
+                <span class="stat-icon replies">💬</span>
+                <span class="stat-value">{{ replies_count }}</span>
+            </div>
+            {% endif %}
+            {% if retweets %}
+            <div class="stat-item">
+                <span class="stat-icon retweets">🔁</span>
+                <span class="stat-value">{{ retweets }}</span>
+            </div>
+            {% endif %}
+            {% if likes %}
+            <div class="stat-item">
+                <span class="stat-icon likes">❤️</span>
+                <span class="stat-value">{{ likes }}</span>
+            </div>
+            {% endif %}
+        </div>
+
+        <!-- 底部链接 -->
+        <div class="tweet-footer">
+            <span class="tweet-url">🔗 {{ url }}</span>
+        </div>
+    </div>
+</body>
+</html>

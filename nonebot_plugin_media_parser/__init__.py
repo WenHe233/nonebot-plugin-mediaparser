@@ -4,6 +4,7 @@ Nonebot 媒体解析插件
 自动解析 Twitter/Pixiv/E-hentai 链接，生成预览卡片并发送媒体文件
 """
 
+import asyncio
 import base64
 
 from nonebot import on_message
@@ -87,6 +88,7 @@ async def send_as_forward(
     event: GroupMessageEvent,
     messages: list[MessageSegment],
     nickname: str = "媒体解析器",
+    timeout: int = 120,
 ) -> None:
     """
     将多条消息合并转发发送
@@ -96,6 +98,7 @@ async def send_as_forward(
         event: 群消息事件
         messages: 消息列表
         nickname: 显示的昵称
+        timeout: 超时时间（秒），大文件需要更长时间
     """
     if not messages:
         return
@@ -115,11 +118,14 @@ async def send_as_forward(
         }
         forward_nodes.append(node)
 
-    # 发送合并转发消息
-    await bot.call_api(
-        "send_group_forward_msg",
-        group_id=event.group_id,
-        messages=forward_nodes,
+    # 发送合并转发消息（使用较长超时，避免大文件超时后重复发送）
+    await asyncio.wait_for(
+        bot.call_api(
+            "send_group_forward_msg",
+            group_id=event.group_id,
+            messages=forward_nodes,
+        ),
+        timeout=timeout,
     )
 
 
@@ -191,9 +197,13 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
             if config.media_parser_forward_message and isinstance(event, GroupMessageEvent):
                 # 使用合并转发发送
                 try:
-                    await send_as_forward(bot, event, messages_to_send, nickname="媒体解析")
-                except Exception:
-                    # 合并转发失败，回退到逐条发送
+                    await send_as_forward(bot, event, messages_to_send, nickname="媒体解析", timeout=120)
+                except asyncio.TimeoutError:
+                    # 超时不回退，避免重复发送（协议端可能已经在处理中）
+                    logger.warning("[MediaParser] 合并转发消息发送超时，可能是媒体文件过大")
+                except Exception as e:
+                    logger.warning(f"[MediaParser] 合并转发消息发送失败: {e}")
+                    # 仅在非超时的真正失败时回退到逐条发送
                     for msg in messages_to_send:
                         try:
                             await bot.send(event, msg)

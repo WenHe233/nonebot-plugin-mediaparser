@@ -38,3 +38,10 @@ class MediaInfo(BaseModel):
     media_urls: list[dict] = []  # 媒体 URL 列表
     thumbnail: str | None = None  # 缩略图
     tags: list[str] = []  # 标签
+    # Twitter 增强字段
+    user_avatar: str | None = None  # 用户头像 URL
+    date: str = ""  # 发布日期
+    replies_count: int | None = None  # 回复数
+    quote_tweet: dict | None = None  # 引用推文数据 (QRT)
+    reply_to_user: str | None = None  # 被回复的用户名
+    reply_to_tweet: dict | None = None  # 被回复的推文数据

@@ -1,0 +1,334 @@
+/* Twitter 卡片样式 - 类原生 X/Twitter 深色主题 */
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: "Segoe UI", "Noto Sans SC", "Microsoft YaHei", "PingFang SC", -apple-system, sans-serif;
+    background: transparent;
+}
+
+/* 卡片容器 */
+.tweet-card {
+    width: auto;
+    background: #15202b;
+    padding: 16px;
+    color: #e7e9ea;
+    position: relative;
+    min-height: 100vh;
+    border: 1px solid #38444d;
+}
+
+/* 头部区域 */
+.tweet-header {
+    display: flex;
+    align-items: center;
+    margin-bottom: 8px;
+    gap: 10px;
+}
+
+.avatar {
+    width: 48px;
+    height: 48px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex-shrink: 0;
+}
+
+.user-info {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+}
+
+.display-name {
+    font-weight: 700;
+    font-size: 15px;
+    color: #e7e9ea;
+    line-height: 1.3;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.handle {
+    font-size: 14px;
+    color: #71767b;
+    line-height: 1.3;
+}
+
+.x-logo {
+    font-size: 24px;
+    color: #e7e9ea;
+    font-weight: 800;
+    flex-shrink: 0;
+    margin-left: auto;
+}
+
+/* 回复上下文 */
+.reply-context {
+    font-size: 13px;
+    color: #71767b;
+    margin-bottom: 8px;
+    padding-left: 2px;
+}
+
+.reply-context a {
+    color: #1d9bf0;
+    text-decoration: none;
+}
+
+/* 推文正文 */
+.tweet-text {
+    font-size: 15px;
+    line-height: 1.5;
+    color: #e7e9ea;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    word-break: break-word;
+    margin-bottom: 12px;
+}
+
+/* 媒体预览区 */
+.tweet-media {
+    margin-bottom: 12px;
+    border-radius: 16px;
+    overflow: hidden;
+    border: 1px solid #38444d;
+}
+
+.tweet-media img {
+    width: 100%;
+    display: block;
+    object-fit: cover;
+    max-height: 300px;
+}
+
+/* 多图网格 */
+.media-grid {
+    display: grid;
+    gap: 2px;
+    border-radius: 16px;
+    overflow: hidden;
+    margin-bottom: 12px;
+    border: 1px solid #38444d;
+}
+
+.media-grid.grid-2 {
+    grid-template-columns: 1fr 1fr;
+}
+
+.media-grid.grid-3 {
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: auto auto;
+}
+
+.media-grid.grid-4 {
+    grid-template-columns: 1fr 1fr;
+    grid-template-rows: 1fr 1fr;
+}
+
+.media-grid img {
+    width: 100%;
+    height: 150px;
+    object-fit: cover;
+    display: block;
+}
+
+.media-grid.grid-3 img:first-child {
+    grid-row: 1 / 3;
+    height: 100%;
+}
+
+/* 引用推文框 */
+.quoted-tweet {
+    border: 1px solid #38444d;
+    border-radius: 16px;
+    padding: 12px;
+    margin-bottom: 12px;
+    background: transparent;
+    cursor: default;
+}
+
+.qt-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+}
+
+.qt-avatar {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex-shrink: 0;
+}
+
+.qt-name {
+    font-weight: 700;
+    font-size: 13px;
+    color: #e7e9ea;
+}
+
+.qt-handle {
+    font-size: 13px;
+    color: #71767b;
+}
+
+.qt-date {
+    font-size: 13px;
+    color: #71767b;
+}
+
+.qt-text {
+    font-size: 14px;
+    line-height: 1.4;
+    color: #e7e9ea;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    word-break: break-word;
+    margin-bottom: 8px;
+}
+
+.qt-media {
+    border-radius: 12px;
+    overflow: hidden;
+    margin-top: 8px;
+}
+
+.qt-media img {
+    width: 100%;
+    display: block;
+    object-fit: cover;
+    max-height: 200px;
+}
+
+/* 被回复的原推 */
+.reply-original {
+    border: 1px solid #38444d;
+    border-radius: 16px;
+    padding: 12px;
+    margin-bottom: 12px;
+    background: transparent;
+}
+
+.ro-header {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-bottom: 6px;
+}
+
+.ro-avatar {
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex-shrink: 0;
+}
+
+.ro-name {
+    font-weight: 700;
+    font-size: 13px;
+    color: #e7e9ea;
+}
+
+.ro-handle {
+    font-size: 13px;
+    color: #71767b;
+}
+
+.ro-text {
+    font-size: 14px;
+    line-height: 1.4;
+    color: #e7e9ea;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    word-break: break-word;
+}
+
+.ro-media {
+    border-radius: 12px;
+    overflow: hidden;
+    margin-top: 8px;
+}
+
+.ro-media img {
+    width: 100%;
+    display: block;
+    object-fit: cover;
+    max-height: 200px;
+}
+
+/* 日期 */
+.tweet-date {
+    font-size: 14px;
+    color: #71767b;
+    padding: 8px 0;
+    border-bottom: 1px solid #38444d;
+    margin-bottom: 8px;
+}
+
+/* 互动统计栏 */
+.tweet-stats {
+    display: flex;
+    gap: 20px;
+    padding: 8px 0;
+}
+
+.stat-item {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 13px;
+    color: #71767b;
+}
+
+.stat-icon {
+    font-size: 16px;
+    line-height: 1;
+}
+
+.stat-icon.replies {
+    color: #71767b;
+}
+
+.stat-icon.retweets {
+    color: #00ba7c;
+}
+
+.stat-icon.likes {
+    color: #f91880;
+}
+
+.stat-value {
+    color: #e7e9ea;
+    font-weight: 400;
+}
+
+/* 底部链接 */
+.tweet-footer {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid #38444d;
+}
+
+.tweet-url {
+    font-size: 11px;
+    color: #71767b;
+    word-break: break-all;
+}
+
+/* 回复上下文标签 */
+.reply-label {
+    display: inline-block;
+    font-size: 12px;
+    color: #1d9bf0;
+    margin-bottom: 8px;
+    padding: 2px 0;
+}
