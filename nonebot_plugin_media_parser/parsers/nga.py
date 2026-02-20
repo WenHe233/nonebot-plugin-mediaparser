@@ -1,0 +1,228 @@
+"""
+NGA 论坛解析器
+
+使用 NGA 非官方 API 获取帖子信息
+API: https://bbs.nga.cn/read.php?tid={tid}&lite=js&v2
+"""
+
+import json
+import re
+
+import httpx
+from nonebot import logger
+
+from ..config import get_config
+from ..models.media import MediaFile, MediaInfo
+from .base import BaseParser
+
+
+class NgaParser(BaseParser):
+    """NGA 论坛解析器"""
+
+    platform = "nga"
+    API_BASE = "https://bbs.nga.cn"
+    ATTACH_BASE = "https://img.nga.178.com/attachments"
+
+    # BBCode 标签清理正则
+    _BBCODE_PATTERNS = [
+        # [img]...[/img] → 移除（图片单独处理）
+        (re.compile(r"\[img\].*?\[/img\]", re.IGNORECASE), ""),
+        # [quote]...[/quote] → 简化
+        (re.compile(r"\[quote\].*?\[/quote\]", re.IGNORECASE | re.DOTALL), ""),
+        # [b]text[/b] → text
+        (re.compile(r"\[b\](.*?)\[/b\]", re.IGNORECASE), r"\1"),
+        # [i]text[/i] → text
+        (re.compile(r"\[i\](.*?)\[/i\]", re.IGNORECASE), r"\1"),
+        # [u]text[/u] → text
+        (re.compile(r"\[u\](.*?)\[/u\]", re.IGNORECASE), r"\1"),
+        # [size=N]text[/size] → text
+        (re.compile(r"\[size=.*?\](.*?)\[/size\]", re.IGNORECASE | re.DOTALL), r"\1"),
+        # [color=...]text[/color] → text
+        (re.compile(r"\[color=.*?\](.*?)\[/color\]", re.IGNORECASE | re.DOTALL), r"\1"),
+        # [url=...]text[/url] → text
+        (re.compile(r"\[url=.*?\](.*?)\[/url\]", re.IGNORECASE), r"\1"),
+        # [url]link[/url] → link
+        (re.compile(r"\[url\](.*?)\[/url\]", re.IGNORECASE), r"\1"),
+        # [s]text[/s] → text
+        (re.compile(r"\[s\](.*?)\[/s\]", re.IGNORECASE), r"\1"),
+        # [tid=N]text[/tid] → text
+        (re.compile(r"\[tid=\d+\](.*?)\[/tid\]", re.IGNORECASE), r"\1"),
+        # [pid=N]text[/pid] → text
+        (re.compile(r"\[pid=.*?\](.*?)\[/pid\]", re.IGNORECASE), r"\1"),
+        # [collapse=...]...[/collapse] → 保留内容
+        (re.compile(r"\[collapse=.*?\](.*?)\[/collapse\]", re.IGNORECASE | re.DOTALL), r"\1"),
+        # [align=...]...[/align] → 保留内容
+        (re.compile(r"\[align=.*?\](.*?)\[/align\]", re.IGNORECASE | re.DOTALL), r"\1"),
+        # 其他未知标签 → 移除
+        (re.compile(r"\[/?\w+(?:=.*?)?\]"), ""),
+    ]
+
+    def _parse_response(self, text: str) -> dict:
+        """解析 NGA API 响应（JS 格式 → dict）"""
+        # 去掉 JS 前缀: window.script_muti_get_var_store=
+        prefix = "window.script_muti_get_var_store="
+        if text.startswith(prefix):
+            text = text[len(prefix):]
+
+        return json.loads(text)
+
+    def _bbcode_to_text(self, content: str) -> str:
+        """将 NGA 内容（HTML + BBCode 混合）转为纯文本"""
+        if not content:
+            return ""
+
+        # <br/> → 换行
+        text = content.replace("<br/>", "\n").replace("<br>", "\n")
+
+        # 移除其他 HTML 标签
+        text = re.sub(r"<[^>]+>", "", text)
+
+        # 清理 BBCode 标签
+        for pattern, replacement in self._BBCODE_PATTERNS:
+            text = pattern.sub(replacement, text)
+
+        # 清理多余空行和空白
+        text = re.sub(r"\n{3,}", "\n\n", text)
+        text = text.strip()
+
+        return text
+
+    def _extract_images(self, post: dict) -> list[dict]:
+        """从帖子中提取图片附件"""
+        images = []
+        attachs = post.get("attachs", {})
+
+        for key in sorted(attachs.keys(), key=lambda x: int(x) if x.isdigit() else 0):
+            attach = attachs[key]
+            if attach.get("type") == "img" and attach.get("attachurl"):
+                url = f"{self.ATTACH_BASE}/{attach['attachurl']}"
+                images.append({
+                    "url": url,
+                    "type": "image",
+                    "thumbnail": url,
+                })
+
+        return images
+
+    async def parse(self, resource_id: str) -> MediaInfo:
+        """
+        解析 NGA 帖子
+
+        参数:
+            resource_id: 帖子 tid
+
+        返回:
+            MediaInfo 对象
+        """
+        config = get_config()
+        timeout = config.media_parser_timeout
+
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Referer": "https://bbs.nga.cn/",
+            },
+        ) as client:
+            url = f"{self.API_BASE}/read.php?tid={resource_id}&lite=js&v2"
+            response = await client.get(url)
+            response.raise_for_status()
+
+            # NGA 使用 GBK 编码
+            raw_text = response.content.decode("gbk", errors="replace")
+            data = self._parse_response(raw_text)
+
+        inner = data.get("data", {})
+
+        # 帖子元信息
+        thread = inner.get("__T", {})
+        subject = thread.get("subject", "无标题")
+        replies = thread.get("replies", 0)
+        author_id = str(thread.get("authorid", ""))
+
+        # 用户信息
+        users = inner.get("__U", {})
+        user = users.get(author_id, {})
+        author_name = user.get("username", "Unknown")
+        author_avatar = user.get("avatar", "")
+
+        # 版块信息
+        forum_info = inner.get("__F", {})
+        forum_name = forum_info.get("name", "")
+
+        # 首楼内容（__R 的 key "0" 即为主楼）
+        posts = inner.get("__R", {})
+        first_post = posts.get("0", {})
+        raw_content = first_post.get("content", "")
+        post_date = first_post.get("postdate", "")
+
+        # 处理内容
+        text_content = self._bbcode_to_text(raw_content)
+
+        # 提取图片
+        media_urls = self._extract_images(first_post)
+        thumbnail = media_urls[0]["url"] if media_urls else None
+
+        logger.debug(
+            f"[NgaParser] Parsed tid={resource_id}: "
+            f"title='{subject}', author='{author_name}', "
+            f"images={len(media_urls)}, replies={replies}"
+        )
+
+        return MediaInfo(
+            platform=self.platform,
+            resource_id=resource_id,
+            url=f"https://bbs.nga.cn/read.php?tid={resource_id}",
+            title=subject,
+            description=text_content,
+            author=author_name,
+            author_id=author_id,
+            user_avatar=author_avatar if author_avatar else None,
+            date=post_date,
+            replies_count=replies,
+            media_count=len(media_urls),
+            media_urls=media_urls,
+            thumbnail=thumbnail,
+            tags=[forum_name] if forum_name else [],
+        )
+
+    async def download_media(self, media_info: MediaInfo) -> list[MediaFile]:
+        """
+        下载首楼附件图片
+
+        参数:
+            media_info: 媒体信息
+
+        返回:
+            MediaFile 列表
+        """
+        config = get_config()
+        timeout = config.media_parser_timeout
+
+        files = []
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Referer": "https://bbs.nga.cn/",
+            },
+        ) as client:
+            for idx, media in enumerate(media_info.media_urls):
+                try:
+                    url = media.get("url")
+                    if not url:
+                        continue
+
+                    response = await client.get(url)
+                    if response.status_code == 200:
+                        files.append(
+                            MediaFile(
+                                filename=f"nga_{media_info.resource_id}_{idx}.jpg",
+                                data=response.content,
+                                media_type="image",
+                            )
+                        )
+                except Exception:
+                    continue
+
+        return files

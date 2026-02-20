@@ -20,6 +20,8 @@ class MediaParserConfig(BaseModel):
     media_parser_pixiv_enabled: bool = True
     # 是否启用 E-hentai 解析
     media_parser_ehentai_enabled: bool = False  # 默认关闭
+    # 是否启用 NGA 解析
+    media_parser_nga_enabled: bool = True
 
     # ========== 群组控制 ==========
     # 控制模式：whitelist（白名单）/ blacklist（黑名单）

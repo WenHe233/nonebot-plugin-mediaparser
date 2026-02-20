@@ -24,6 +24,7 @@ class CardGenerator:
         "twitter": "#1DA1F2",
         "pixiv": "#0096FA",
         "ehentai": "#660611",
+        "nga": "#6b8e23",
     }
 
     # 平台显示名称
@@ -31,6 +32,7 @@ class CardGenerator:
         "twitter": "TWITTER",
         "pixiv": "PIXIV",
         "ehentai": "E-HENTAI",
+        "nga": "NGA",
     }
 
     def __init__(self):
@@ -53,6 +55,10 @@ class CardGenerator:
         # 推特平台使用专用模板
         if media_info.platform == "twitter":
             return await self._generate_twitter(media_info, preview_image_url)
+
+        # NGA 平台使用专用模板
+        if media_info.platform == "nga":
+            return await self._generate_nga(media_info)
 
         # 其他平台使用通用模板
         return await self._generate_generic(media_info, preview_image_url)
@@ -127,6 +133,35 @@ class CardGenerator:
             templates=template_data,
             pages={
                 "viewport": {"width": 500, "height": 10},
+                "base_url": f"file://{self.template_path}",
+            },
+            wait=2,
+        )
+        return pic
+
+    async def _generate_nga(self, media_info: MediaInfo) -> bytes:
+        """生成 NGA 专用卡片"""
+        # 版块名从 tags 第一个元素获取
+        forum_name = media_info.tags[0] if media_info.tags else ""
+
+        template_data = {
+            "title": media_info.title,
+            "author": media_info.author,
+            "user_avatar": media_info.user_avatar,
+            "text": media_info.description,
+            "date": media_info.date,
+            "forum_name": forum_name,
+            "replies_count": media_info.replies_count or 0,
+            "media_urls": media_info.media_urls,
+            "url": media_info.url,
+        }
+
+        pic = await template_to_pic(
+            template_path=str(self.template_path),
+            template_name="nga_card.html.jinja2",
+            templates=template_data,
+            pages={
+                "viewport": {"width": 480, "height": 10},
                 "base_url": f"file://{self.template_path}",
             },
             wait=2,

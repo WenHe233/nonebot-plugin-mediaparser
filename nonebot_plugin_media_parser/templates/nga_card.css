@@ -1,0 +1,142 @@
+/* NGA 卡片样式 - 深色论坛主题 */
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: "Segoe UI", "Noto Sans SC", "Microsoft YaHei", "PingFang SC", -apple-system, sans-serif;
+    background: transparent;
+}
+
+/* 卡片容器 */
+.nga-card {
+    width: auto;
+    background: #1a1a1a;
+    color: #e0e0e0;
+    border-left: 3px solid #6b8e23;
+    position: relative;
+    min-height: 100vh;
+}
+
+/* 顶部平台栏 */
+.nga-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    background: #222;
+    border-bottom: 1px solid #333;
+}
+
+.nga-logo {
+    font-size: 16px;
+    font-weight: 700;
+    color: #6b8e23;
+    letter-spacing: 1px;
+}
+
+.nga-forum {
+    font-size: 12px;
+    color: #888;
+    background: #2a2a2a;
+    padding: 2px 8px;
+    border-radius: 3px;
+}
+
+/* 标题 */
+.nga-title {
+    padding: 14px 16px 8px;
+    font-size: 17px;
+    font-weight: 600;
+    color: #f0f0f0;
+    line-height: 1.5;
+}
+
+/* 作者行 */
+.nga-author {
+    display: flex;
+    align-items: center;
+    padding: 4px 16px 12px;
+    gap: 8px;
+}
+
+.nga-avatar {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: #444;
+    flex-shrink: 0;
+    overflow: hidden;
+}
+
+.nga-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.nga-username {
+    font-size: 13px;
+    color: #8fbc8f;
+    font-weight: 500;
+}
+
+.nga-time {
+    font-size: 12px;
+    color: #666;
+}
+
+/* 正文预览 */
+.nga-content {
+    padding: 0 16px 14px;
+    font-size: 14px;
+    line-height: 1.7;
+    color: #bbb;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+/* 图片预览 */
+.nga-images {
+    padding: 0 16px 14px;
+}
+
+.nga-image-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.nga-image-list img {
+    width: 100%;
+    height: auto;
+    border-radius: 4px;
+    background: #2a2a2a;
+}
+
+/* 底部 */
+.nga-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 16px;
+    border-top: 1px solid #2a2a2a;
+    font-size: 12px;
+    color: #666;
+}
+
+.nga-replies {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.nga-url {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 260px;
+}

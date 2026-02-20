@@ -28,6 +28,11 @@ class LinkRouter:
         "ehentai": [
             re.compile(r"(?:https?://)?e[x-]?hentai\.org/g/(\d+)/([a-f0-9]+)"),
         ],
+        "nga": [
+            re.compile(r"(?:https?://)?bbs\.nga\.cn/read\.php\?tid=(\d+)"),
+            re.compile(r"(?:https?://)?ngabbs\.com/read\.php\?tid=(\d+)"),
+            re.compile(r"(?:https?://)?nga\.178\.com/read\.php\?tid=(\d+)"),
+        ],
     }
 
     # 解析器映射（延迟导入）
@@ -38,6 +43,7 @@ class LinkRouter:
         """延迟获取解析器映射，避免循环导入"""
         if cls._parser_map is None:
             from ..parsers.ehentai import EhentaiParser
+            from ..parsers.nga import NgaParser
             from ..parsers.pixiv import PixivParser
             from ..parsers.twitter import TwitterParser
 
@@ -45,6 +51,7 @@ class LinkRouter:
                 "twitter": TwitterParser,
                 "pixiv": PixivParser,
                 "ehentai": EhentaiParser,
+                "nga": NgaParser,
             }
         return cls._parser_map
 

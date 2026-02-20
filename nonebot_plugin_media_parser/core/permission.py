@@ -52,5 +52,6 @@ class PermissionChecker:
             "twitter": self.config.media_parser_twitter_enabled,
             "pixiv": self.config.media_parser_pixiv_enabled,
             "ehentai": self.config.media_parser_ehentai_enabled,
+            "nga": self.config.media_parser_nga_enabled,
         }
         return platform_config_map.get(platform, False)

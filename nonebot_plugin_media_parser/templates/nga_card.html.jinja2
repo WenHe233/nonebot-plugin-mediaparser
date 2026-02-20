@@ -1,0 +1,58 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <link rel="stylesheet" href="nga_card.css">
+</head>
+<body>
+    <div class="nga-card">
+        <!-- 顶部平台栏 -->
+        <div class="nga-header">
+            <span class="nga-logo">NGA</span>
+            {% if forum_name %}
+            <span class="nga-forum">{{ forum_name }}</span>
+            {% endif %}
+        </div>
+
+        <!-- 标题 -->
+        <div class="nga-title">{{ title }}</div>
+
+        <!-- 作者 -->
+        <div class="nga-author">
+            {% if user_avatar %}
+            <div class="nga-avatar">
+                <img src="{{ user_avatar }}" alt="">
+            </div>
+            {% else %}
+            <div class="nga-avatar"></div>
+            {% endif %}
+            <span class="nga-username">{{ author }}</span>
+            {% if date %}
+            <span class="nga-time">{{ date }}</span>
+            {% endif %}
+        </div>
+
+        <!-- 正文预览 -->
+        {% if text %}
+        <div class="nga-content">{{ text }}</div>
+        {% endif %}
+
+        <!-- 图片预览 -->
+        {% if media_urls %}
+        <div class="nga-images">
+            <div class="nga-image-list">
+                {% for media in media_urls %}
+                <img src="{{ media.url }}" alt="">
+                {% endfor %}
+            </div>
+        </div>
+        {% endif %}
+
+        <!-- 底部 -->
+        <div class="nga-footer">
+            <span class="nga-replies">💬 {{ replies_count }} 条回复</span>
+            <span class="nga-url">🔗 {{ url }}</span>
+        </div>
+    </div>
+</body>
+</html>
