@@ -36,11 +36,9 @@ class NgaParser(BaseParser):
         "Sec-Fetch-Site": "same-origin",
     }
 
-    # BBCode 标签清理正则
+    # BBCode 标签清理正则（不含 [img]，[img] 单独处理）
     _BBCODE_PATTERNS = [
-        # [img]...[/img] → 移除（图片单独处理）
-        (re.compile(r"\[img\].*?\[/img\]", re.IGNORECASE), ""),
-        # [quote]...[/quote] → 简化
+        # [quote]...[/quote] → 移除
         (re.compile(r"\[quote\].*?\[/quote\]", re.IGNORECASE | re.DOTALL), ""),
         # [b]text[/b] → text
         (re.compile(r"\[b\](.*?)\[/b\]", re.IGNORECASE), r"\1"),
@@ -70,6 +68,49 @@ class NgaParser(BaseParser):
         (re.compile(r"\[/?\w+(?:=.*?)?\]"), ""),
     ]
 
+    # [img] 标签正则
+    _IMG_PATTERN = re.compile(r"\[img\](.*?)\[/img\]", re.IGNORECASE)
+
+    def _resolve_img_url(self, src: str) -> str:
+        """将 NGA 图片路径转为完整 URL"""
+        src = src.strip()
+        if src.startswith("./"):
+            return f"{self.ATTACH_BASE}/{src[2:]}"
+        elif src.startswith("http"):
+            return src
+        else:
+            return f"{self.ATTACH_BASE}/{src}"
+
+    def _content_to_html(self, content: str) -> str:
+        """将 NGA 内容（HTML + BBCode 混合）转为 HTML，保留图片位置"""
+        if not content:
+            return ""
+
+        text = content
+
+        # [img]./path[/img] → <img> 标签（保持原始位置）
+        def replace_img(match):
+            src = self._resolve_img_url(match.group(1))
+            return f'<img class="nga-inline-img" src="{src}" />'
+
+        text = self._IMG_PATTERN.sub(replace_img, text)
+
+        # <br/> 保留为 HTML 换行
+        text = text.replace("<br/>", "<br>")
+
+        # 移除其他 HTML 标签（但保留刚生成的 <img> 和 <br>）
+        text = re.sub(r"<(?!img |br|/img)[^>]+>", "", text)
+
+        # 清理 BBCode 标签
+        for pattern, replacement in self._BBCODE_PATTERNS:
+            text = pattern.sub(replacement, text)
+
+        # 清理多余换行
+        text = re.sub(r"(<br>\s*){3,}", "<br><br>", text)
+        text = text.strip()
+
+        return text
+
     def _parse_response(self, text: str) -> dict:
         """解析 NGA API 响应（JS 格式 → dict）"""
         # 去掉可能的 BOM 和首尾空白
@@ -89,27 +130,6 @@ class NgaParser(BaseParser):
                 raise ValueError("NGA API 返回格式异常")
 
         return json.loads(text, strict=False)
-
-    def _bbcode_to_text(self, content: str) -> str:
-        """将 NGA 内容（HTML + BBCode 混合）转为纯文本"""
-        if not content:
-            return ""
-
-        # <br/> → 换行
-        text = content.replace("<br/>", "\n").replace("<br>", "\n")
-
-        # 移除其他 HTML 标签
-        text = re.sub(r"<[^>]+>", "", text)
-
-        # 清理 BBCode 标签
-        for pattern, replacement in self._BBCODE_PATTERNS:
-            text = pattern.sub(replacement, text)
-
-        # 清理多余空行和空白
-        text = re.sub(r"\n{3,}", "\n\n", text)
-        text = text.strip()
-
-        return text
 
     def _extract_images(self, post: dict) -> list[dict]:
         """从帖子中提取图片附件"""
@@ -185,8 +205,8 @@ class NgaParser(BaseParser):
         raw_content = first_post.get("content", "")
         post_date = first_post.get("postdate", "")
 
-        # 处理内容
-        text_content = self._bbcode_to_text(raw_content)
+        # 处理内容（保留图片位置的 HTML）
+        html_content = self._content_to_html(raw_content)
 
         # 提取图片
         media_urls = self._extract_images(first_post)
@@ -203,7 +223,7 @@ class NgaParser(BaseParser):
             resource_id=resource_id,
             url=f"https://bbs.nga.cn/read.php?tid={resource_id}",
             title=subject,
-            description=text_content,
+            description=html_content,
             author=author_name,
             author_id=author_id,
             user_avatar=author_avatar if author_avatar else None,

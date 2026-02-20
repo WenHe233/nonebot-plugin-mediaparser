@@ -32,20 +32,9 @@
             {% endif %}
         </div>
 
-        <!-- 正文预览 -->
+        <!-- 正文（含内联图片的 HTML） -->
         {% if text %}
-        <div class="nga-content">{{ text }}</div>
-        {% endif %}
-
-        <!-- 图片预览 -->
-        {% if media_urls %}
-        <div class="nga-images">
-            <div class="nga-image-list">
-                {% for media in media_urls %}
-                <img src="{{ media.url }}" alt="">
-                {% endfor %}
-            </div>
-        </div>
+        <div class="nga-content">{{ text | safe }}</div>
         {% endif %}
 
         <!-- 底部 -->

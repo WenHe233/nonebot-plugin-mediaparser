@@ -152,7 +152,6 @@ class CardGenerator:
             "date": media_info.date,
             "forum_name": forum_name,
             "replies_count": media_info.replies_count or 0,
-            "media_urls": media_info.media_urls,
             "url": media_info.url,
         }
 

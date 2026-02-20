@@ -89,31 +89,22 @@ body {
     color: #666;
 }
 
-/* 正文预览 */
+/* 正文（含内联图片） */
 .nga-content {
     padding: 0 16px 14px;
     font-size: 14px;
     line-height: 1.7;
     color: #bbb;
-    white-space: pre-wrap;
     word-break: break-word;
 }
 
-/* 图片预览 */
-.nga-images {
-    padding: 0 16px 14px;
-}
-
-.nga-image-list {
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
-}
-
-.nga-image-list img {
+/* 内联图片 */
+.nga-content .nga-inline-img {
+    display: block;
     width: 100%;
     height: auto;
     border-radius: 4px;
+    margin: 6px 0;
     background: #2a2a2a;
 }
 
