@@ -141,35 +141,20 @@ class NgaParser(BaseParser):
         config = get_config()
         timeout = config.media_parser_timeout
 
+        # 构建请求头（加入 Cookie）
+        headers = dict(self.HEADERS)
+        if config.media_parser_nga_cookies:
+            headers["Cookie"] = config.media_parser_nga_cookies
+        else:
+            logger.warning("[NgaParser] 未配置 NGA Cookies，API 访问可能被拒绝（403）")
+
         async with httpx.AsyncClient(
             timeout=timeout,
-            headers=self.HEADERS,
+            headers=headers,
             follow_redirects=True,
         ) as client:
-            # 第一步：访问帖子页面获取 session cookie
-            page_url = f"{self.API_BASE}/read.php?tid={resource_id}"
-            try:
-                await client.get(page_url)
-            except Exception:
-                pass  # cookie 获取失败也继续尝试
-
-            # 第二步：使用已有 cookie 请求 lite API
-            api_url = f"{self.API_BASE}/read.php?tid={resource_id}&lite=js&v2"
-            response = await client.get(api_url)
-
-            # 如果主域名 403，尝试备用域名
-            if response.status_code == 403:
-                for fallback in ["https://nga.178.com", "https://bbs.nga.cn"]:
-                    try:
-                        fb_page = f"{fallback}/read.php?tid={resource_id}"
-                        await client.get(fb_page)
-                        fb_api = f"{fallback}/read.php?tid={resource_id}&lite=js&v2"
-                        response = await client.get(fb_api)
-                        if response.status_code != 403:
-                            break
-                    except Exception:
-                        continue
-
+            url = f"{self.API_BASE}/read.php?tid={resource_id}&lite=js&v2"
+            response = await client.get(url)
             response.raise_for_status()
 
             # NGA 使用 GBK 编码
@@ -243,10 +228,15 @@ class NgaParser(BaseParser):
         config = get_config()
         timeout = config.media_parser_timeout
 
+        # 构建请求头（加入 Cookie）
+        headers = dict(self.HEADERS)
+        if config.media_parser_nga_cookies:
+            headers["Cookie"] = config.media_parser_nga_cookies
+
         files = []
         async with httpx.AsyncClient(
             timeout=timeout,
-            headers=self.HEADERS,
+            headers=headers,
         ) as client:
             for idx, media in enumerate(media_info.media_urls):
                 try:

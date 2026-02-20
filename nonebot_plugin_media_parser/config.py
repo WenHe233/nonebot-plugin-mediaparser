@@ -53,6 +53,9 @@ class MediaParserConfig(BaseModel):
     # E-hentai Cookies（用于访问 exhentai 或赞助画廊，可选）
     # 格式: "ipb_member_id=xxx; ipb_pass_hash=xxx; igneous=xxx"
     media_parser_ehentai_cookies: str | None = None
+    # NGA Cookies（访问 NGA API 必需）
+    # 浏览器登录 NGA 后，F12 → Network → 复制 Cookie 头的值
+    media_parser_nga_cookies: str | None = None
 
 
 # 全局配置实例
