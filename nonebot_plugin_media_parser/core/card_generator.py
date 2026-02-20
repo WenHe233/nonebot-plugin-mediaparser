@@ -68,7 +68,7 @@ class CardGenerator:
             "platform_color": self.PLATFORM_COLORS.get(
                 media_info.platform, "#666666"
             ),
-            "title": media_info.title,
+            "title": media_info.title_jpn or media_info.title,
             "author": media_info.author,
             "description": media_info.description,
             "likes": self._format_number(media_info.likes),
