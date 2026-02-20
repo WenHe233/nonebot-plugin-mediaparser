@@ -88,7 +88,7 @@ class NgaParser(BaseParser):
                 logger.error(f"[NgaParser] Unexpected response format: {text[:200]}")
                 raise ValueError("NGA API 返回格式异常")
 
-        return json.loads(text)
+        return json.loads(text, strict=False)
 
     def _bbcode_to_text(self, content: str) -> str:
         """将 NGA 内容（HTML + BBCode 混合）转为纯文本"""
