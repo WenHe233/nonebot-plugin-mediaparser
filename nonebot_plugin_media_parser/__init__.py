@@ -179,6 +179,11 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                 except Exception:
                     pass
 
+            # E-hentai 额外发送标题文字（方便复制）
+            if platform == "ehentai" and media_info.title:
+                title_text = media_info.title_jpn or media_info.title
+                messages_to_send.append(MessageSegment.text(title_text))
+
             # 下载并处理媒体文件
             if config.media_parser_send_media:
                 try:
