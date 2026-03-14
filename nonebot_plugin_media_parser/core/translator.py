@@ -22,13 +22,17 @@ class Translator:
     """大模型翻译器（OpenAI 兼容 API）"""
 
     SYSTEM_PROMPT_TEMPLATE = (
-        "你是一个专业翻译。用户会发送带编号的文本，请将每段翻译为{target_lang}。\n"
+        "你是一个专业翻译。用户会发送由 <<<编号>>> 分隔的多段文本，请将每段翻译为{target_lang}。\n"
         "\n"
         "规则：\n"
         "1. 如果某段已经是{target_lang}，对该段返回 NO\n"
-        "2. 按原编号格式返回，每段一行：编号|翻译结果 或 编号|NO\n"
-        "3. 只返回翻译结果，不要解释"
+        "2. 保持原文的换行和格式\n"
+        "3. 按原编号分隔格式返回翻译结果\n"
+        "4. 只返回翻译结果，不要解释"
     )
+
+    # 段落分隔符正则
+    _BLOCK_SEP_PATTERN = re.compile(r"<<<(\d+)>>>")
 
     def __init__(self, config: MediaParserConfig):
         self.api_base = config.media_parser_translate_api_base.rstrip("/")
@@ -43,21 +47,27 @@ class Translator:
 
     def _build_user_message(self, texts: dict[str, str]) -> str:
         """
-        构建用户消息（多字段合并为编号格式）
+        构建用户消息（多字段使用 <<<编号>>> 分隔，保留原始格式）
 
         参数:
             texts: {编号: 文本} 字典
 
         返回:
             格式化的用户消息
+
+        示例输出:
+            <<<1>>>
+            First paragraph with
+            multiple lines
+            <<<2>>>
+            Second paragraph
         """
-        lines = []
+        parts = []
         for idx, text in texts.items():
-            # 将文本中的换行替换为空格，避免破坏编号格式
-            clean_text = text.replace("\n", " ").strip()
-            if clean_text:
-                lines.append(f"{idx}|{clean_text}")
-        return "\n".join(lines)
+            text = text.strip()
+            if text:
+                parts.append(f"<<<{idx}>>>\n{text}")
+        return "\n".join(parts)
 
     def _extract_content(self, response_data: dict) -> str:
         """
@@ -81,20 +91,23 @@ class Translator:
     def _parse_response(self, content: str) -> dict[str, str | None]:
         """
         解析模型响应，提取各字段的翻译结果
+        使用 <<<编号>>> 分隔符拆分多段翻译
 
         返回:
             {编号: 翻译文本 或 None}
         """
         results: dict[str, str | None] = {}
 
-        for line in content.strip().split("\n"):
-            line = line.strip()
-            if not line or "|" not in line:
-                continue
+        # 按 <<<N>>> 分隔符拆分
+        parts = self._BLOCK_SEP_PATTERN.split(content)
+        # parts 格式: ['前导文本', '1', '翻译1', '2', '翻译2', ...]
+        # 从 index 1 开始，每两个为一组 (编号, 翻译)
 
-            idx, _, translation = line.partition("|")
-            idx = idx.strip()
-            translation = translation.strip()
+        i = 1
+        while i < len(parts) - 1:
+            idx = parts[i].strip()
+            translation = parts[i + 1].strip()
+            i += 2
 
             if translation.upper() == "NO":
                 results[idx] = None
