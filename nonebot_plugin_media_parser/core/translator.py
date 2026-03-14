@@ -17,6 +17,13 @@ from ..models.media import MediaInfo
 # 思维链标签正则（匹配 <think>...</think>，包括跨行）
 _THINK_TAG_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
 
+# 用于清理可翻译文本的正则模式
+_URL_PATTERN = re.compile(r"https?://\S+")
+_HASHTAG_PATTERN = re.compile(r"#\S+")
+_MENTION_PATTERN = re.compile(r"@\S+")
+_HTML_TAG_PATTERN = re.compile(r"<[^>]+>")
+_BBCODE_PATTERN = re.compile(r"\[/?[^\]]+\]")
+
 
 class Translator:
     """大模型翻译器（OpenAI 兼容 API）"""
@@ -40,6 +47,66 @@ class Translator:
         self.model = config.media_parser_translate_model
         self.target_lang = config.media_parser_translate_target_lang
         self.timeout = config.media_parser_timeout
+
+    @staticmethod
+    def _get_translatable_text_length(text: str) -> int:
+        """
+        计算文本中可翻译内容的字符数
+        排除：URL、#标签、@提及、HTML标签、BBCode标签
+
+        参数:
+            text: 原始文本
+
+        返回:
+            可翻译内容的字符数
+        """
+        if not text:
+            return 0
+        cleaned = text
+        cleaned = _URL_PATTERN.sub("", cleaned)
+        cleaned = _HASHTAG_PATTERN.sub("", cleaned)
+        cleaned = _MENTION_PATTERN.sub("", cleaned)
+        cleaned = _HTML_TAG_PATTERN.sub("", cleaned)
+        cleaned = _BBCODE_PATTERN.sub("", cleaned)
+        # 移除多余空白后统计字符数
+        cleaned = cleaned.strip()
+        return len(cleaned)
+
+    @staticmethod
+    def should_auto_translate(media_info: MediaInfo, min_chars: int) -> bool:
+        """
+        判断是否应该自动翻译该 MediaInfo
+
+        收集所有可翻译文本字段，排除链接/标签等无关内容后，
+        检查总字符数是否达到阈值。
+
+        参数:
+            media_info: 媒体信息
+            min_chars: 最小字符数阈值
+
+        返回:
+            是否应该触发自动翻译
+        """
+        total_chars = 0
+        calc = Translator._get_translatable_text_length
+
+        # 各平台的文本字段
+        if media_info.platform == "twitter":
+            total_chars += calc(media_info.description)
+            if media_info.quote_tweet:
+                total_chars += calc(media_info.quote_tweet.get("text", ""))
+            if media_info.reply_to_tweet:
+                total_chars += calc(media_info.reply_to_tweet.get("text", ""))
+        elif media_info.platform == "pixiv":
+            total_chars += calc(media_info.title)
+            total_chars += calc(media_info.description)
+        elif media_info.platform == "ehentai":
+            total_chars += calc(media_info.title)
+        elif media_info.platform == "nga":
+            total_chars += calc(media_info.title)
+            total_chars += calc(media_info.description)
+
+        return total_chars >= min_chars
 
     def _build_system_prompt(self) -> str:
         """构建 system prompt"""

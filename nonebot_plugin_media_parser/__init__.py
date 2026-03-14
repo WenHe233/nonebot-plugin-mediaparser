@@ -170,13 +170,30 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
             # 解析媒体信息
             media_info = await parser.parse(resource_id)
 
-            # 翻译（需满足：消息包含"翻译" + 总开关 + 平台开关 + API key）
+            # 翻译判断
+            # 方式一：消息包含"翻译"关键词（手动翻译）
+            # 方式二：自动翻译（开关开启 + 文本达到字符阈值）
+            should_translate = False
+
             if (
                 need_translate
                 and config.media_parser_translate_enabled
                 and config.media_parser_translate_api_key
                 and permission_checker.check_translate_platform(platform)
             ):
+                should_translate = True
+            elif (
+                config.media_parser_auto_translate_enabled
+                and config.media_parser_translate_api_key
+                and permission_checker.check_auto_translate_platform(platform)
+                and Translator.should_auto_translate(
+                    media_info, config.media_parser_auto_translate_min_chars
+                )
+            ):
+                should_translate = True
+                logger.debug(f"[MediaParser] 自动翻译触发 ({platform})")
+
+            if should_translate:
                 try:
                     translator = Translator(config)
                     media_info = await translator.translate_media_info(media_info)

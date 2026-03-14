@@ -72,6 +72,17 @@ class MediaParserConfig(BaseModel):
     # 目标语言
     media_parser_translate_target_lang: str = "简体中文"
 
+    # ========== 自动翻译设置 ==========
+    # 自动翻译总开关（无需发送"翻译"关键词，自动触发）
+    media_parser_auto_translate_enabled: bool = False
+    # 各平台自动翻译开关（仅在自动翻译总开关开启时生效）
+    media_parser_auto_translate_twitter: bool = True
+    media_parser_auto_translate_pixiv: bool = True
+    media_parser_auto_translate_ehentai: bool = True
+    media_parser_auto_translate_nga: bool = False  # NGA 基本是中文，默认关闭
+    # 自动翻译触发的最小字符数（排除链接、标签等无关内容后）
+    media_parser_auto_translate_min_chars: int = 20
+
 
 # 全局配置实例
 _config: MediaParserConfig | None = None
