@@ -365,3 +365,8 @@ body {
     font-size: 13px;
     color: #a0a8b0;
 }
+
+/* 高亮：链接、标签、@提及 */
+.hl-link, .hl-tag, .hl-mention {
+    color: #1d9bf0;
+}

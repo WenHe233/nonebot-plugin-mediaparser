@@ -27,7 +27,7 @@
 
         <!-- 推文正文 -->
         {% if text %}
-        <div class="tweet-text">{{ text }}</div>
+        <div class="tweet-text">{{ text | safe }}</div>
         {% endif %}
 
         {% if translated_text %}
@@ -67,7 +67,7 @@
                 {% endif %}
             </div>
             {% if quote_tweet.text %}
-            <div class="qt-text">{{ quote_tweet.text }}</div>
+            <div class="qt-text">{{ quote_tweet.text | safe }}</div>
             {% endif %}
             {% if quote_tweet.translated_text %}
             <div class="translation">
@@ -94,7 +94,7 @@
                 <span class="ro-handle">@{{ reply_to_tweet.user_screen_name }}</span>
             </div>
             {% if reply_to_tweet.text %}
-            <div class="ro-text">{{ reply_to_tweet.text }}</div>
+            <div class="ro-text">{{ reply_to_tweet.text | safe }}</div>
             {% endif %}
             {% if reply_to_tweet.translated_text %}
             <div class="translation">

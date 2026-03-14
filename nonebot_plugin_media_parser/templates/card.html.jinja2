@@ -30,7 +30,7 @@
                 {% endif %}
                 <p class="author">👤 {{ author }}</p>
                 {% if description %}
-                <p class="description">{{ description }}</p>
+                <p class="description">{{ description | safe }}</p>
                 {% endif %}
                 {% if translated_description %}
                 <div class="translation">

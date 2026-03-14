@@ -158,3 +158,8 @@ body {
     padding: 0;
     color: #999;
 }
+
+/* 高亮：链接、标签、@提及 */
+.hl-link, .hl-tag, .hl-mention {
+    color: #8fbc8f;
+}

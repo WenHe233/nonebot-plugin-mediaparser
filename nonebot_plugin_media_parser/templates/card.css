@@ -176,3 +176,8 @@ body {
 .description.translated {
     color: #a0a0a0;
 }
+
+/* 高亮：链接、标签、@提及 */
+.hl-link, .hl-tag, .hl-mention {
+    color: #74c0fc;
+}

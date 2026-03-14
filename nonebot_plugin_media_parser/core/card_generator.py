@@ -4,6 +4,7 @@
 使用 nonebot-plugin-htmlrender 生成预览卡片
 """
 
+import re
 from datetime import datetime
 from pathlib import Path
 
@@ -76,7 +77,7 @@ class CardGenerator:
             ),
             "title": media_info.title_jpn or media_info.title,
             "author": media_info.author,
-            "description": media_info.description,
+            "description": self._highlight_text(media_info.description),
             "likes": self._format_number(media_info.likes),
             "views": self._format_number(media_info.views),
             "retweets": self._format_number(media_info.retweets),
@@ -106,16 +107,23 @@ class CardGenerator:
         self, media_info: MediaInfo, preview_image_url: str | None = None
     ) -> bytes:
         """生成推特专用卡片"""
-        # 格式化引用推文的日期
+        # 格式化引用推文的日期，高亮文本
         qt_data = media_info.quote_tweet
-        if qt_data and qt_data.get("date"):
-            qt_data["date_formatted"] = self._format_date(qt_data["date"])
+        if qt_data:
+            if qt_data.get("date"):
+                qt_data["date_formatted"] = self._format_date(qt_data["date"])
+            if qt_data.get("text"):
+                qt_data["text"] = self._highlight_text(qt_data["text"])
+
+        reply_data = media_info.reply_to_tweet
+        if reply_data and reply_data.get("text"):
+            reply_data["text"] = self._highlight_text(reply_data["text"])
 
         template_data = {
             "author": media_info.author,
             "handle": media_info.author_id,
             "user_avatar": media_info.user_avatar,
-            "text": media_info.description,
+            "text": self._highlight_text(media_info.description),
             "date_formatted": self._format_date(media_info.date),
             "likes": self._format_number(media_info.likes),
             "retweets": self._format_number(media_info.retweets),
@@ -127,7 +135,7 @@ class CardGenerator:
             "quote_tweet": qt_data,
             # 回复信息
             "reply_to_user": media_info.reply_to_user,
-            "reply_to_tweet": media_info.reply_to_tweet,
+            "reply_to_tweet": reply_data,
             # 翻译字段
             "translated_text": media_info.translated_description,
         }
@@ -206,5 +214,45 @@ class CardGenerator:
         """处理文本（保留换行）"""
         if not text:
             return ""
+        return text
+
+    @staticmethod
+    def _highlight_text(text: str) -> str:
+        """
+        高亮文本中的链接、#标签、@提及
+        将它们包裹在带样式的 <span> 中渲染为蓝色
+
+        参数:
+            text: 原始文本
+
+        返回:
+            处理后的 HTML 文本
+        """
+        if not text:
+            return ""
+
+        # 先转义 HTML 特殊字符（防止 XSS），保留已有的换行
+        import html
+        text = html.escape(text)
+
+        # URL → 蓝色 span
+        text = re.sub(
+            r"(https?://\S+)",
+            r'<span class="hl-link">\1</span>',
+            text,
+        )
+        # #标签 → 蓝色 span
+        text = re.sub(
+            r"(#\S+)",
+            r'<span class="hl-tag">\1</span>',
+            text,
+        )
+        # @提及 → 蓝色 span
+        text = re.sub(
+            r"(@\S+)",
+            r'<span class="hl-mention">\1</span>',
+            text,
+        )
+
         return text
 
