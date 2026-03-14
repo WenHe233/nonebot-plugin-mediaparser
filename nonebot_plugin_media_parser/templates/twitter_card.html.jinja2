@@ -30,6 +30,13 @@
         <div class="tweet-text">{{ text }}</div>
         {% endif %}
 
+        {% if translated_text %}
+        <div class="translation">
+            <span class="translation-label">🌐 翻译</span>
+            <div class="tweet-text translated">{{ translated_text }}</div>
+        </div>
+        {% endif %}
+
         <!-- 媒体预览 -->
         {% if preview_image %}
             {% if media_urls and media_urls|length > 1 %}
@@ -62,6 +69,12 @@
             {% if quote_tweet.text %}
             <div class="qt-text">{{ quote_tweet.text }}</div>
             {% endif %}
+            {% if quote_tweet.translated_text %}
+            <div class="translation">
+                <span class="translation-label">🌐 翻译</span>
+                <div class="qt-text translated">{{ quote_tweet.translated_text }}</div>
+            </div>
+            {% endif %}
             {% if quote_tweet.thumbnail %}
             <div class="qt-media">
                 <img src="{{ quote_tweet.thumbnail }}" alt="quoted media">
@@ -82,6 +95,12 @@
             </div>
             {% if reply_to_tweet.text %}
             <div class="ro-text">{{ reply_to_tweet.text }}</div>
+            {% endif %}
+            {% if reply_to_tweet.translated_text %}
+            <div class="translation">
+                <span class="translation-label">🌐 翻译</span>
+                <div class="ro-text translated">{{ reply_to_tweet.translated_text }}</div>
+            </div>
             {% endif %}
             {% if reply_to_tweet.thumbnail %}
             <div class="ro-media">

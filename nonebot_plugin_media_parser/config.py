@@ -57,6 +57,21 @@ class MediaParserConfig(BaseModel):
     # 浏览器登录 NGA 后，F12 → Network → 复制 Cookie 头的值
     media_parser_nga_cookies: str | None = None
 
+    # ========== 翻译设置 ==========
+    # 翻译总开关
+    media_parser_translate_enabled: bool = False
+    # 各平台翻译开关（仅在总开关开启时生效）
+    media_parser_translate_twitter: bool = True
+    media_parser_translate_pixiv: bool = True
+    media_parser_translate_ehentai: bool = True
+    media_parser_translate_nga: bool = False  # NGA 基本是中文，默认关闭
+    # OpenAI 兼容 API 设置
+    media_parser_translate_api_base: str = "https://api.openai.com/v1"
+    media_parser_translate_api_key: str = ""
+    media_parser_translate_model: str = "gpt-4o-mini"
+    # 目标语言
+    media_parser_translate_target_lang: str = "简体中文"
+
 
 # 全局配置实例
 _config: MediaParserConfig | None = None

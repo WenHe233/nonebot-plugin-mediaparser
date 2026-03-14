@@ -22,6 +22,7 @@ from .core.card_generator import CardGenerator
 from .core.link_router import LinkRouter
 from .core.media_processor import MediaProcessor
 from .core.permission import PermissionChecker
+from .core.translator import Translator
 from .models.media import MediaFile
 
 __plugin_meta__ = PluginMetadata(
@@ -152,6 +153,9 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
     if not text:
         return
 
+    # 检测是否需要翻译（消息中包含"翻译"二字）
+    need_translate = "翻译" in text
+
     # 匹配链接
     matches = LinkRouter.match(text)
     if not matches:
@@ -165,6 +169,19 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
         try:
             # 解析媒体信息
             media_info = await parser.parse(resource_id)
+
+            # 翻译（需满足：消息包含"翻译" + 总开关 + 平台开关 + API key）
+            if (
+                need_translate
+                and config.media_parser_translate_enabled
+                and config.media_parser_translate_api_key
+                and permission_checker.check_translate_platform(platform)
+            ):
+                try:
+                    translator = Translator(config)
+                    media_info = await translator.translate_media_info(media_info)
+                except Exception as e:
+                    logger.error(f"[MediaParser] 翻译失败 ({platform}): {e}")
 
             # 收集所有要发送的消息
             messages_to_send: list[MessageSegment] = []

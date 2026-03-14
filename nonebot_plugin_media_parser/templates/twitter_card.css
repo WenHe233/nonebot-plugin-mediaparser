@@ -332,3 +332,36 @@ body {
     margin-bottom: 8px;
     padding: 2px 0;
 }
+
+/* 翻译区域 */
+.translation {
+    background: rgba(29, 155, 240, 0.08);
+    border-left: 3px solid #1d9bf0;
+    padding: 8px 12px;
+    margin: 8px 0;
+    border-radius: 0 8px 8px 0;
+}
+
+.translation-label {
+    display: inline-block;
+    font-size: 11px;
+    color: #1d9bf0;
+    margin-bottom: 4px;
+}
+
+.tweet-text.translated {
+    font-size: 14px;
+    color: #b0b8c0;
+    margin-bottom: 0;
+}
+
+.qt-text.translated {
+    font-size: 13px;
+    color: #a0a8b0;
+    margin-bottom: 0;
+}
+
+.ro-text.translated {
+    font-size: 13px;
+    color: #a0a8b0;
+}

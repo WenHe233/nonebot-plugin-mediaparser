@@ -131,3 +131,30 @@ body {
     white-space: nowrap;
     max-width: 260px;
 }
+
+/* 翻译区域 */
+.translation {
+    background: rgba(107, 142, 35, 0.1);
+    border-left: 3px solid #6b8e23;
+    padding: 8px 12px;
+    margin: 6px 0;
+    border-radius: 0 6px 6px 0;
+}
+
+.translation-label {
+    display: inline-block;
+    font-size: 11px;
+    color: #8fbc8f;
+    margin-bottom: 4px;
+}
+
+.nga-title.translated {
+    font-size: 15px;
+    color: #a0a0a0;
+    padding: 0;
+}
+
+.nga-content.translated {
+    padding: 0;
+    color: #999;
+}

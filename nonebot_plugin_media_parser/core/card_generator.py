@@ -85,6 +85,9 @@ class CardGenerator:
             "preview_image": preview_image_url,
             "tags": media_info.tags[:5],
             "rating": media_info.rating,
+            # 翻译字段
+            "translated_title": media_info.translated_title,
+            "translated_description": media_info.translated_description,
         }
 
         pic = await template_to_pic(
@@ -125,6 +128,8 @@ class CardGenerator:
             # 回复信息
             "reply_to_user": media_info.reply_to_user,
             "reply_to_tweet": media_info.reply_to_tweet,
+            # 翻译字段
+            "translated_text": media_info.translated_description,
         }
 
         pic = await template_to_pic(
@@ -153,6 +158,9 @@ class CardGenerator:
             "forum_name": forum_name,
             "replies_count": media_info.replies_count or 0,
             "url": media_info.url,
+            # 翻译字段
+            "translated_title": media_info.translated_title,
+            "translated_text": media_info.translated_description,
         }
 
         pic = await template_to_pic(

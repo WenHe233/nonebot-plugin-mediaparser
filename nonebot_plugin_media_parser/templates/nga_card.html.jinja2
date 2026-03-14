@@ -14,8 +14,14 @@
             {% endif %}
         </div>
 
-        <!-- 标题 -->
         <div class="nga-title">{{ title }}</div>
+
+        {% if translated_title %}
+        <div class="translation" style="padding: 0 16px;">
+            <span class="translation-label">🌐 翻译</span>
+            <div class="nga-title translated">{{ translated_title }}</div>
+        </div>
+        {% endif %}
 
         <!-- 作者 -->
         <div class="nga-author">
@@ -35,6 +41,13 @@
         <!-- 正文（含内联图片的 HTML） -->
         {% if text %}
         <div class="nga-content">{{ text | safe }}</div>
+        {% endif %}
+
+        {% if translated_text %}
+        <div class="translation" style="padding: 0 16px 14px;">
+            <span class="translation-label">🌐 翻译</span>
+            <div class="nga-content translated">{{ translated_text }}</div>
+        </div>
         {% endif %}
 
         <!-- 底部 -->

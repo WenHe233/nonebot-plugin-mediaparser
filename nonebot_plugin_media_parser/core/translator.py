@@ -1,0 +1,249 @@
+"""
+翻译器模块
+
+使用 OpenAI 兼容 API 调用大模型进行翻译
+支持思维链模式兼容（<think> 标签 和 reasoning_content 字段）
+"""
+
+import re
+
+import httpx
+from nonebot import logger
+
+from ..config import MediaParserConfig
+from ..models.media import MediaInfo
+
+
+# 思维链标签正则（匹配 <think>...</think>，包括跨行）
+_THINK_TAG_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+
+class Translator:
+    """大模型翻译器（OpenAI 兼容 API）"""
+
+    SYSTEM_PROMPT_TEMPLATE = (
+        "你是一个专业翻译。用户会发送带编号的文本，请将每段翻译为{target_lang}。\n"
+        "\n"
+        "规则：\n"
+        "1. 如果某段已经是{target_lang}，对该段返回 NO\n"
+        "2. 按原编号格式返回，每段一行：编号|翻译结果 或 编号|NO\n"
+        "3. 只返回翻译结果，不要解释"
+    )
+
+    def __init__(self, config: MediaParserConfig):
+        self.api_base = config.media_parser_translate_api_base.rstrip("/")
+        self.api_key = config.media_parser_translate_api_key
+        self.model = config.media_parser_translate_model
+        self.target_lang = config.media_parser_translate_target_lang
+        self.timeout = config.media_parser_timeout
+
+    def _build_system_prompt(self) -> str:
+        """构建 system prompt"""
+        return self.SYSTEM_PROMPT_TEMPLATE.format(target_lang=self.target_lang)
+
+    def _build_user_message(self, texts: dict[str, str]) -> str:
+        """
+        构建用户消息（多字段合并为编号格式）
+
+        参数:
+            texts: {编号: 文本} 字典
+
+        返回:
+            格式化的用户消息
+        """
+        lines = []
+        for idx, text in texts.items():
+            # 将文本中的换行替换为空格，避免破坏编号格式
+            clean_text = text.replace("\n", " ").strip()
+            if clean_text:
+                lines.append(f"{idx}|{clean_text}")
+        return "\n".join(lines)
+
+    def _extract_content(self, response_data: dict) -> str:
+        """
+        从 API 响应中提取翻译文本，兼容思维链模式
+
+        处理逻辑:
+        1. 检测 reasoning_content 字段（DeepSeek 等），忽略之，取 content
+        2. 对 content 做 <think>...</think> 标签过滤（通用思维链格式）
+        """
+        choice = response_data.get("choices", [{}])[0]
+        message = choice.get("message", {})
+
+        # 取 content（reasoning_content 直接忽略）
+        content = message.get("content", "")
+
+        # 过滤 <think>...</think> 标签
+        content = _THINK_TAG_PATTERN.sub("", content).strip()
+
+        return content
+
+    def _parse_response(self, content: str) -> dict[str, str | None]:
+        """
+        解析模型响应，提取各字段的翻译结果
+
+        返回:
+            {编号: 翻译文本 或 None}
+        """
+        results: dict[str, str | None] = {}
+
+        for line in content.strip().split("\n"):
+            line = line.strip()
+            if not line or "|" not in line:
+                continue
+
+            idx, _, translation = line.partition("|")
+            idx = idx.strip()
+            translation = translation.strip()
+
+            if translation.upper() == "NO":
+                results[idx] = None
+            else:
+                results[idx] = translation
+
+        return results
+
+    async def _call_api(self, texts: dict[str, str]) -> dict[str, str | None]:
+        """
+        调用 LLM API 翻译
+
+        参数:
+            texts: {编号: 文本} 字典
+
+        返回:
+            {编号: 翻译文本 或 None}
+        """
+        if not texts:
+            return {}
+
+        user_message = self._build_user_message(texts)
+        if not user_message:
+            return {}
+
+        url = f"{self.api_base}/chat/completions"
+        headers = {
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {self.api_key}",
+        }
+        payload = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": self._build_system_prompt()},
+                {"role": "user", "content": user_message},
+            ],
+            "temperature": 0.3,
+        }
+
+        async with httpx.AsyncClient(timeout=self.timeout) as client:
+            response = await client.post(url, json=payload, headers=headers)
+            response.raise_for_status()
+            data = response.json()
+
+        content = self._extract_content(data)
+        logger.debug(f"[Translator] Raw response content: {content}")
+
+        return self._parse_response(content)
+
+    async def translate_media_info(self, media_info: MediaInfo) -> MediaInfo:
+        """
+        翻译 MediaInfo 中的文本字段
+
+        根据平台收集需翻译的文本，合并为一次 API 调用，
+        然后将翻译结果填充回 MediaInfo。
+
+        参数:
+            media_info: 媒体信息
+
+        返回:
+            填充了翻译字段的 MediaInfo（原对象修改后返回）
+        """
+        # 收集需要翻译的文本
+        texts: dict[str, str] = {}
+        field_mapping: dict[str, str] = {}  # 编号 -> 字段名映射
+
+        platform = media_info.platform
+        counter = 1
+
+        if platform == "twitter":
+            # 推文正文
+            if media_info.description:
+                key = str(counter)
+                texts[key] = media_info.description
+                field_mapping[key] = "description"
+                counter += 1
+            # 引用推文
+            if media_info.quote_tweet and media_info.quote_tweet.get("text"):
+                key = str(counter)
+                texts[key] = media_info.quote_tweet["text"]
+                field_mapping[key] = "quote_tweet.text"
+                counter += 1
+            # 回复原推
+            if media_info.reply_to_tweet and media_info.reply_to_tweet.get("text"):
+                key = str(counter)
+                texts[key] = media_info.reply_to_tweet["text"]
+                field_mapping[key] = "reply_to_tweet.text"
+                counter += 1
+
+        elif platform == "pixiv":
+            if media_info.title:
+                key = str(counter)
+                texts[key] = media_info.title
+                field_mapping[key] = "title"
+                counter += 1
+            if media_info.description:
+                key = str(counter)
+                texts[key] = media_info.description
+                field_mapping[key] = "description"
+                counter += 1
+
+        elif platform == "ehentai":
+            if media_info.title:
+                key = str(counter)
+                texts[key] = media_info.title
+                field_mapping[key] = "title"
+                counter += 1
+
+        elif platform == "nga":
+            if media_info.title:
+                key = str(counter)
+                texts[key] = media_info.title
+                field_mapping[key] = "title"
+                counter += 1
+            if media_info.description:
+                key = str(counter)
+                texts[key] = media_info.description
+                field_mapping[key] = "description"
+                counter += 1
+
+        if not texts:
+            return media_info
+
+        # 调用 API
+        try:
+            results = await self._call_api(texts)
+        except Exception as e:
+            logger.error(f"[Translator] API call failed: {e}")
+            return media_info
+
+        # 填充翻译结果
+        for key, translation in results.items():
+            field = field_mapping.get(key)
+            if not field or translation is None:
+                continue
+
+            if field == "title":
+                media_info.translated_title = translation
+            elif field == "description":
+                media_info.translated_description = translation
+            elif field == "quote_tweet.text" and media_info.quote_tweet:
+                media_info.quote_tweet["translated_text"] = translation
+            elif field == "reply_to_tweet.text" and media_info.reply_to_tweet:
+                media_info.reply_to_tweet["translated_text"] = translation
+
+        logger.info(
+            f"[Translator] Translated {platform} "
+            f"(fields: {list(field_mapping.values())}, "
+            f"translated: {[k for k, v in results.items() if v is not None]})"
+        )
+
+        return media_info

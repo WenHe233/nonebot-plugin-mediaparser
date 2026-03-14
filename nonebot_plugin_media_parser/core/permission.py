@@ -55,3 +55,21 @@ class PermissionChecker:
             "nga": self.config.media_parser_nga_enabled,
         }
         return platform_config_map.get(platform, False)
+
+    def check_translate_platform(self, platform: str) -> bool:
+        """
+        检查平台是否启用翻译
+
+        参数:
+            platform: 平台标识
+
+        返回:
+            是否启用翻译
+        """
+        translate_config_map = {
+            "twitter": self.config.media_parser_translate_twitter,
+            "pixiv": self.config.media_parser_translate_pixiv,
+            "ehentai": self.config.media_parser_translate_ehentai,
+            "nga": self.config.media_parser_translate_nga,
+        }
+        return translate_config_map.get(platform, False)

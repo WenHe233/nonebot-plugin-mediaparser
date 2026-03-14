@@ -22,9 +22,21 @@
             <!-- 内容区 -->
             <div class="content">
                 <h2 class="title">{{ title }}</h2>
+                {% if translated_title %}
+                <div class="translation">
+                    <span class="translation-label">🌐 翻译</span>
+                    <h2 class="title translated">{{ translated_title }}</h2>
+                </div>
+                {% endif %}
                 <p class="author">👤 {{ author }}</p>
                 {% if description %}
                 <p class="description">{{ description }}</p>
+                {% endif %}
+                {% if translated_description %}
+                <div class="translation">
+                    <span class="translation-label">🌐 翻译</span>
+                    <p class="description translated">{{ translated_description }}</p>
+                </div>
                 {% endif %}
 
                 <!-- 统计信息 -->
