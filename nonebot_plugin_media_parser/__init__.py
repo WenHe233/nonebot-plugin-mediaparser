@@ -144,35 +144,33 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
     permission_checker = PermissionChecker(config)
     card_generator = CardGenerator()
 
-    # 权限检查
     if isinstance(event, GroupMessageEvent) and not permission_checker.check_group(event):
+        logger.debug(
+            f"[MediaParser] 群权限拒绝: group_id={event.group_id}, "
+            f"mode={config.media_parser_group_mode}, list={sorted(config.media_parser_group_list)}"
+        )
         return
 
-    # 获取消息文本
     text = event.get_plaintext()
     if not text:
+        logger.debug("[MediaParser] 消息为空，跳过处理")
         return
 
-    # 检测是否需要翻译（消息中包含"翻译"二字）
     need_translate = "翻译" in text
 
-    # 匹配链接
     matches = LinkRouter.match(text)
     if not matches:
+        logger.debug(f"[MediaParser] 未匹配到支持链接: {text}")
         return
 
     for platform, resource_id, parser in matches:
-        # 检查平台是否启用
         if not permission_checker.check_platform(platform):
+            logger.debug(f"[MediaParser] 平台未启用，跳过: platform={platform}, resource_id={resource_id}")
             continue
 
         try:
-            # 解析媒体信息
             media_info = await parser.parse(resource_id)
 
-            # 翻译判断
-            # 方式一：消息包含"翻译"关键词（手动翻译）
-            # 方式二：自动翻译（开关开启 + 文本达到字符阈值）
             should_translate = False
 
             if (
@@ -200,10 +198,8 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                 except Exception as e:
                     logger.error(f"[MediaParser] 翻译失败 ({platform}): {e}")
 
-            # 收集所有要发送的消息
             messages_to_send: list[MessageSegment] = []
 
-            # 生成预览卡片
             if config.media_parser_send_card:
                 try:
                     card_image = await card_generator.generate(
@@ -213,12 +209,10 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                 except Exception as e:
                     logger.error(f"[MediaParser] 卡片生成失败 ({platform}): {e}")
 
-            # E-hentai 额外发送标题文字（方便复制）
             if platform == "ehentai" and media_info.title:
                 title_text = media_info.title_jpn or media_info.title
                 messages_to_send.append(MessageSegment.text(title_text))
 
-            # 下载并处理媒体文件
             if config.media_parser_send_media:
                 try:
                     media_files = await parser.download_media(media_info)
@@ -229,33 +223,34 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                 except Exception as e:
                     logger.error(f"[MediaParser] 媒体下载失败 ({platform}): {e}")
 
-            # 发送消息
             if not messages_to_send:
+                logger.warning(f"[MediaParser] 无可发送消息: platform={platform}, resource_id={resource_id}")
                 continue
 
             if config.media_parser_forward_message and isinstance(event, GroupMessageEvent):
-                # 使用合并转发发送
                 try:
                     await send_as_forward(bot, event, messages_to_send, nickname="媒体解析", timeout=120)
                 except asyncio.TimeoutError:
-                    # 超时不回退，避免重复发送（协议端可能已经在处理中）
                     logger.warning("[MediaParser] 合并转发消息发送超时，可能是媒体文件过大")
                 except Exception as e:
                     logger.warning(f"[MediaParser] 合并转发消息发送失败: {e}")
-                    # 仅在非超时的真正失败时回退到逐条发送
-                    for msg in messages_to_send:
+                    for index, msg in enumerate(messages_to_send, start=1):
                         try:
                             await bot.send(event, msg)
-                        except Exception:
-                            pass
+                        except Exception as send_err:
+                            logger.error(
+                                f"[MediaParser] 回退逐条发送失败: platform={platform}, "
+                                f"resource_id={resource_id}, index={index}, err={send_err}"
+                            )
             else:
-                # 逐条发送
-                for msg in messages_to_send:
+                for index, msg in enumerate(messages_to_send, start=1):
                     try:
                         await bot.send(event, msg)
-                    except Exception:
-                        pass
+                    except Exception as send_err:
+                        logger.error(
+                            f"[MediaParser] 逐条发送失败: platform={platform}, "
+                            f"resource_id={resource_id}, index={index}, err={send_err}"
+                        )
 
         except Exception as e:
-            # 解析失败
             logger.error(f"[MediaParser] 解析失败 ({platform}/{resource_id}): {e}")
