@@ -48,16 +48,21 @@ class RelayService:
             return
 
         for group_id in sorted(self.config.media_parser_relay_target_group_ids):
+            direct_messages = list(messages)
             if self.config.media_parser_forward_message:
+                media_messages = [message for message in messages if self._is_media_message(message)]
+                direct_messages = [message for message in messages if not self._is_media_message(message)]
                 try:
-                    await self._send_group_forward(bot, group_id, messages, nickname, timeout=120)
-                    continue
+                    if media_messages:
+                        await self._send_group_forward(bot, group_id, media_messages, nickname, timeout=120)
                 except asyncio.TimeoutError:
                     logger.warning(f"[Relay] 群合并转发超时: group_id={group_id}")
+                    direct_messages = media_messages + direct_messages
                 except Exception as e:
                     logger.warning(f"[Relay] 群合并转发失败: group_id={group_id}, err={e}")
+                    direct_messages = media_messages + direct_messages
 
-            for message in messages:
+            for message in direct_messages:
                 try:
                     await bot.call_api("send_group_msg", group_id=group_id, message=message)
                 except Exception as e:
@@ -90,6 +95,10 @@ class RelayService:
             bot.call_api("send_group_forward_msg", group_id=group_id, messages=forward_nodes),
             timeout=timeout,
         )
+
+    def _is_media_message(self, message: Message) -> bool:
+        media_types = {"image", "video", "record"}
+        return bool(message) and all(segment.type in media_types for segment in message)
 
     async def _rewrite_segment(self, bot: Bot, segment: MessageSegment) -> MessageSegment:
         if not self.config.media_parser_modify_hash:
