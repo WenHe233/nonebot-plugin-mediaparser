@@ -33,6 +33,10 @@ class LinkRouter:
             re.compile(r"(?:https?://)?ngabbs\.com/read\.php\?tid=(\d+)"),
             re.compile(r"(?:https?://)?nga\.178\.com/read\.php\?tid=(\d+)"),
         ],
+        "jm": [
+            re.compile(r"\bjm(\d+)\b", re.IGNORECASE),
+            re.compile(r"(?:https?://)?(?:18comic|jmcomic)\.[^\s/]+/album/(\d+)", re.IGNORECASE),
+        ],
     }
 
     # 解析器映射（延迟导入）
@@ -43,6 +47,7 @@ class LinkRouter:
         """延迟获取解析器映射，避免循环导入"""
         if cls._parser_map is None:
             from ..parsers.ehentai import EhentaiParser
+            from ..parsers.jm import JmParser
             from ..parsers.nga import NgaParser
             from ..parsers.pixiv import PixivParser
             from ..parsers.twitter import TwitterParser
@@ -52,6 +57,7 @@ class LinkRouter:
                 "pixiv": PixivParser,
                 "ehentai": EhentaiParser,
                 "nga": NgaParser,
+                "jm": JmParser,
             }
         return cls._parser_map
 

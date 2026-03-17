@@ -26,6 +26,7 @@ dependencies = [
     "nonebot2[websockets]>=2.0.0",
     "httpx>=0.25.0",
     "pydantic>=2.0.0",
+    "jmcomic>=2.6.15",
 ]
 
 [project.optional-dependencies]

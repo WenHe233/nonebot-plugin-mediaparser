@@ -10,11 +10,10 @@ from pathlib import Path
 
 from nonebot import require
 
-# 确保 htmlrender 已加载
-require("nonebot_plugin_htmlrender")
-from nonebot_plugin_htmlrender import template_to_pic
-
 from ..models.media import MediaInfo
+
+require("nonebot_plugin_htmlrender")
+from nonebot_plugin_htmlrender import template_to_pic  # noqa: E402
 
 
 class CardGenerator:
@@ -26,6 +25,7 @@ class CardGenerator:
         "pixiv": "#0096FA",
         "ehentai": "#660611",
         "nga": "#6b8e23",
+        "jm": "#f05b72",
     }
 
     # 平台显示名称
@@ -34,6 +34,7 @@ class CardGenerator:
         "pixiv": "PIXIV",
         "ehentai": "E-HENTAI",
         "nga": "NGA",
+        "jm": "JM",
     }
 
     def __init__(self):
@@ -203,7 +204,7 @@ class CardGenerator:
             # VxTwitter 日期格式: "Thu Feb 19 17:28:52 +0000 2026"
             dt = datetime.strptime(date_str, "%a %b %d %H:%M:%S %z %Y")
             # 转为东八区
-            from datetime import timezone, timedelta
+            from datetime import timedelta, timezone
             dt_cst = dt.astimezone(timezone(timedelta(hours=8)))
             return dt_cst.strftime("%H:%M · %Y年%m月%d日")
         except (ValueError, TypeError):

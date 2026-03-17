@@ -22,6 +22,8 @@ class MediaParserConfig(BaseModel):
     media_parser_ehentai_enabled: bool = False  # 默认关闭
     # 是否启用 NGA 解析
     media_parser_nga_enabled: bool = True
+    # 是否启用 JM 解析
+    media_parser_jm_enabled: bool = False
 
     # ========== 群组控制 ==========
     # 控制模式：whitelist（白名单）/ blacklist（黑名单）
@@ -65,6 +67,7 @@ class MediaParserConfig(BaseModel):
     media_parser_translate_pixiv: bool = True
     media_parser_translate_ehentai: bool = True
     media_parser_translate_nga: bool = False  # NGA 基本是中文，默认关闭
+    media_parser_translate_jm: bool = True
     # OpenAI 兼容 API 设置
     media_parser_translate_api_base: str = "https://api.openai.com/v1"
     media_parser_translate_api_key: str = ""
@@ -80,6 +83,7 @@ class MediaParserConfig(BaseModel):
     media_parser_auto_translate_pixiv: bool = True
     media_parser_auto_translate_ehentai: bool = True
     media_parser_auto_translate_nga: bool = False  # NGA 基本是中文，默认关闭
+    media_parser_auto_translate_jm: bool = True
     # 自动翻译触发的最小字符数（排除链接、标签等无关内容后）
     media_parser_auto_translate_min_chars: int = 20
 

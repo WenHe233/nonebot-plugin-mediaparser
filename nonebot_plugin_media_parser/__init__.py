@@ -134,13 +134,13 @@ async def send_as_forward(
 async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEvent):
     """处理消息，解析其中的链接"""
     from nonebot import logger
-    
+
     # 获取配置
     config = get_config()
-    
+
     # 调试：输出关键配置
     logger.debug(f"[MediaParser] forward_message={config.media_parser_forward_message}, convert_to_gif={config.media_parser_convert_to_gif}")
-    
+
     permission_checker = PermissionChecker(config)
     card_generator = CardGenerator()
 

@@ -13,7 +13,6 @@ from nonebot import logger
 from ..config import MediaParserConfig
 from ..models.media import MediaInfo
 
-
 # 思维链标签正则（匹配 <think>...</think>，包括跨行）
 _THINK_TAG_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
 
@@ -103,6 +102,9 @@ class Translator:
         elif media_info.platform == "ehentai":
             total_chars += calc(media_info.title)
         elif media_info.platform == "nga":
+            total_chars += calc(media_info.title)
+            total_chars += calc(media_info.description)
+        elif media_info.platform == "jm":
             total_chars += calc(media_info.title)
             total_chars += calc(media_info.description)
 
@@ -284,6 +286,18 @@ class Translator:
                 counter += 1
 
         elif platform == "nga":
+            if media_info.title:
+                key = str(counter)
+                texts[key] = media_info.title
+                field_mapping[key] = "title"
+                counter += 1
+            if media_info.description:
+                key = str(counter)
+                texts[key] = media_info.description
+                field_mapping[key] = "description"
+                counter += 1
+
+        elif platform == "jm":
             if media_info.title:
                 key = str(counter)
                 texts[key] = media_info.title

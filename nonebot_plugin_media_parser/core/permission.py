@@ -53,6 +53,7 @@ class PermissionChecker:
             "pixiv": self.config.media_parser_pixiv_enabled,
             "ehentai": self.config.media_parser_ehentai_enabled,
             "nga": self.config.media_parser_nga_enabled,
+            "jm": self.config.media_parser_jm_enabled,
         }
         return platform_config_map.get(platform, False)
 
@@ -71,6 +72,7 @@ class PermissionChecker:
             "pixiv": self.config.media_parser_translate_pixiv,
             "ehentai": self.config.media_parser_translate_ehentai,
             "nga": self.config.media_parser_translate_nga,
+            "jm": self.config.media_parser_translate_jm,
         }
         return translate_config_map.get(platform, False)
 
@@ -89,5 +91,6 @@ class PermissionChecker:
             "pixiv": self.config.media_parser_auto_translate_pixiv,
             "ehentai": self.config.media_parser_auto_translate_ehentai,
             "nga": self.config.media_parser_auto_translate_nga,
+            "jm": self.config.media_parser_auto_translate_jm,
         }
         return auto_translate_config_map.get(platform, False)
