@@ -37,21 +37,59 @@ class RelayService:
         return out
 
     async def forward_message(self, bot: Bot, message: Message) -> None:
-        for group_id in sorted(self.config.media_parser_relay_target_group_ids):
-            try:
-                await bot.call_api("send_group_msg", group_id=group_id, message=message)
-            except Exception as e:
-                logger.error(f"[Relay] 转发到群失败: group_id={group_id}, err={e}")
-
-        for user_id in sorted(self.config.media_parser_relay_target_private_ids):
-            try:
-                await bot.call_api("send_private_msg", user_id=user_id, message=message)
-            except Exception as e:
-                logger.error(f"[Relay] 转发到私聊失败: user_id={user_id}, err={e}")
+        await self.forward_messages(bot, [message], nickname="来源私聊转发")
 
     async def forward_segments(self, bot: Bot, segments: list[MessageSegment]) -> None:
-        for segment in segments:
-            await self.forward_message(bot, Message(segment))
+        messages = [Message(segment) for segment in segments]
+        await self.forward_messages(bot, messages, nickname="媒体解析")
+
+    async def forward_messages(self, bot: Bot, messages: list[Message], nickname: str) -> None:
+        if not messages:
+            return
+
+        for group_id in sorted(self.config.media_parser_relay_target_group_ids):
+            if self.config.media_parser_forward_message:
+                try:
+                    await self._send_group_forward(bot, group_id, messages, nickname, timeout=120)
+                    continue
+                except asyncio.TimeoutError:
+                    logger.warning(f"[Relay] 群合并转发超时: group_id={group_id}")
+                except Exception as e:
+                    logger.warning(f"[Relay] 群合并转发失败: group_id={group_id}, err={e}")
+
+            for message in messages:
+                try:
+                    await bot.call_api("send_group_msg", group_id=group_id, message=message)
+                except Exception as e:
+                    logger.error(f"[Relay] 转发到群失败: group_id={group_id}, err={e}")
+
+        for user_id in sorted(self.config.media_parser_relay_target_private_ids):
+            for message in messages:
+                try:
+                    await bot.call_api("send_private_msg", user_id=user_id, message=message)
+                except Exception as e:
+                    logger.error(f"[Relay] 转发到私聊失败: user_id={user_id}, err={e}")
+
+    async def _send_group_forward(
+        self, bot: Bot, group_id: int, messages: list[Message], nickname: str, timeout: int
+    ) -> None:
+        forward_nodes = []
+        bot_id = int(bot.self_id)
+        for message in messages:
+            forward_nodes.append(
+                {
+                    "type": "node",
+                    "data": {
+                        "name": nickname,
+                        "uin": str(bot_id),
+                        "content": message,
+                    },
+                }
+            )
+        await asyncio.wait_for(
+            bot.call_api("send_group_forward_msg", group_id=group_id, messages=forward_nodes),
+            timeout=timeout,
+        )
 
     async def _rewrite_segment(self, bot: Bot, segment: MessageSegment) -> MessageSegment:
         if not self.config.media_parser_modify_hash:
