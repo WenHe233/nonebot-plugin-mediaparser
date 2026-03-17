@@ -72,37 +72,67 @@ class RelayService:
 
         for group_id in sorted(self.config.media_parser_relay_target_group_ids):
             try:
-                await self._send_group_forward(bot, group_id, relay_messages, nickname="我的消息", timeout=120)
+                await self._send_group_forward_with_retry(
+                    bot,
+                    group_id,
+                    relay_messages,
+                    nickname="我的消息",
+                    timeout=120,
+                    retry_times=self.config.media_parser_forward_retry_times,
+                )
             except asyncio.TimeoutError:
                 logger.warning(f"[Relay] 来源记录群合并转发超时: group_id={group_id}")
                 for message in relay_messages:
                     try:
-                        await bot.call_api("send_group_msg", group_id=group_id, message=message)
+                        await bot.call_api(
+                            "send_group_msg",
+                            group_id=group_id,
+                            message=self._clone_message(message),
+                        )
                     except Exception as e:
                         logger.error(f"[Relay] 转发到群失败: group_id={group_id}, err={e}")
             except Exception as e:
                 logger.warning(f"[Relay] 来源记录群合并转发失败: group_id={group_id}, err={e}")
                 for message in relay_messages:
                     try:
-                        await bot.call_api("send_group_msg", group_id=group_id, message=message)
+                        await bot.call_api(
+                            "send_group_msg",
+                            group_id=group_id,
+                            message=self._clone_message(message),
+                        )
                     except Exception as send_error:
                         logger.error(f"[Relay] 转发到群失败: group_id={group_id}, err={send_error}")
 
         for user_id in sorted(self.config.media_parser_relay_target_private_ids):
             try:
-                await self._send_private_forward(bot, user_id, relay_messages, nickname="我的消息", timeout=120)
+                await self._send_private_forward_with_retry(
+                    bot,
+                    user_id,
+                    relay_messages,
+                    nickname="我的消息",
+                    timeout=120,
+                    retry_times=self.config.media_parser_forward_retry_times,
+                )
             except asyncio.TimeoutError:
                 logger.warning(f"[Relay] 来源记录私聊合并转发超时: user_id={user_id}")
                 for message in relay_messages:
                     try:
-                        await bot.call_api("send_private_msg", user_id=user_id, message=message)
+                        await bot.call_api(
+                            "send_private_msg",
+                            user_id=user_id,
+                            message=self._clone_message(message),
+                        )
                     except Exception as e:
                         logger.error(f"[Relay] 转发到私聊失败: user_id={user_id}, err={e}")
             except Exception as e:
                 logger.warning(f"[Relay] 来源记录私聊合并转发失败: user_id={user_id}, err={e}")
                 for message in relay_messages:
                     try:
-                        await bot.call_api("send_private_msg", user_id=user_id, message=message)
+                        await bot.call_api(
+                            "send_private_msg",
+                            user_id=user_id,
+                            message=self._clone_message(message),
+                        )
                     except Exception as send_error:
                         logger.error(f"[Relay] 转发到私聊失败: user_id={user_id}, err={send_error}")
 
@@ -115,7 +145,14 @@ class RelayService:
         for group_id in sorted(self.config.media_parser_relay_target_group_ids):
             if use_forward and self.config.media_parser_forward_message:
                 try:
-                    await self._send_group_forward(bot, group_id, messages, nickname, timeout=120)
+                    await self._send_group_forward_with_retry(
+                        bot,
+                        group_id,
+                        messages,
+                        nickname=nickname,
+                        timeout=120,
+                        retry_times=self.config.media_parser_forward_retry_times,
+                    )
                     continue
                 except asyncio.TimeoutError:
                     logger.warning(f"[Relay] 群合并转发超时: group_id={group_id}")
@@ -124,14 +161,22 @@ class RelayService:
 
             for message in messages:
                 try:
-                    await bot.call_api("send_group_msg", group_id=group_id, message=message)
+                    await bot.call_api(
+                        "send_group_msg",
+                        group_id=group_id,
+                        message=self._clone_message(message),
+                    )
                 except Exception as e:
                     logger.error(f"[Relay] 转发到群失败: group_id={group_id}, err={e}")
 
         for user_id in sorted(self.config.media_parser_relay_target_private_ids):
             for message in messages:
                 try:
-                    await bot.call_api("send_private_msg", user_id=user_id, message=message)
+                    await bot.call_api(
+                        "send_private_msg",
+                        user_id=user_id,
+                        message=self._clone_message(message),
+                    )
                 except Exception as e:
                     logger.error(f"[Relay] 转发到私聊失败: user_id={user_id}, err={e}")
 
@@ -147,7 +192,7 @@ class RelayService:
                     "data": {
                         "name": nickname,
                         "uin": str(bot_id),
-                        "content": message,
+                        "content": self._clone_message(message),
                     },
                 }
             )
@@ -168,7 +213,7 @@ class RelayService:
                     "data": {
                         "name": nickname,
                         "uin": str(bot_id),
-                        "content": message,
+                        "content": self._clone_message(message),
                     },
                 }
             )
@@ -176,6 +221,50 @@ class RelayService:
             bot.call_api("send_private_forward_msg", user_id=user_id, messages=forward_nodes),
             timeout=timeout,
         )
+
+    async def _send_group_forward_with_retry(
+        self,
+        bot: Bot,
+        group_id: int,
+        messages: list[Message],
+        nickname: str,
+        timeout: int,
+        retry_times: int,
+    ) -> None:
+        attempts = max(1, int(retry_times) + 1)
+        for attempt in range(attempts):
+            try:
+                await self._send_group_forward(bot, group_id, messages, nickname, timeout)
+                return
+            except Exception:
+                if attempt == attempts - 1:
+                    raise
+                await asyncio.sleep(1)
+
+    async def _send_private_forward_with_retry(
+        self,
+        bot: Bot,
+        user_id: int,
+        messages: list[Message],
+        nickname: str,
+        timeout: int,
+        retry_times: int,
+    ) -> None:
+        attempts = max(1, int(retry_times) + 1)
+        for attempt in range(attempts):
+            try:
+                await self._send_private_forward(bot, user_id, messages, nickname, timeout)
+                return
+            except Exception:
+                if attempt == attempts - 1:
+                    raise
+                await asyncio.sleep(1)
+
+    def _clone_message(self, message: Message) -> Message:
+        cloned = Message()
+        for segment in message:
+            cloned.append(MessageSegment(type=segment.type, data=dict(segment.data)))
+        return cloned
 
     async def _rewrite_segment(self, bot: Bot, segment: MessageSegment) -> MessageSegment:
         if not self.config.media_parser_modify_hash:
