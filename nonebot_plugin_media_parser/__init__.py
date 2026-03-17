@@ -150,35 +150,42 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
             logger.warning("[Relay] 已启用但未配置目标群或私聊")
             return
 
-        relay_message = await relay_service.build_relay_message(bot, event.message)
-        await relay_service.forward_message(bot, relay_message)
-
-        text = event.get_plaintext()
-        if not text:
+        relay_text = event.get_plaintext().strip()
+        source_user_id = int(event.user_id)
+        if relay_text == "合并转发":
+            if relay_service.start_recording(source_user_id):
+                await bot.send(event, "开始记录合并转发消息，输入end结束")
+            else:
+                await bot.send(event, "正在记录合并转发消息，输入end结束")
             return
 
-        need_translate = "翻译" in text
-        matches = LinkRouter.match(text)
-        if not matches:
-            return
-
-        parsed_segments: list[MessageSegment] = []
-        for platform, resource_id, parser in matches:
-            try:
-                parsed_segments.extend(
-                    await build_messages_for_match(
-                        platform=platform,
-                        resource_id=resource_id,
-                        parser=parser,
+        if relay_service.is_recording(source_user_id):
+            if relay_text.lower() == "end":
+                recorded_messages = relay_service.finish_recording(source_user_id)
+                if recorded_messages:
+                    await relay_service.forward_recording(bot, recorded_messages)
+                    parsed_segments = await collect_parsed_segments_from_messages(
+                        messages=recorded_messages,
                         config=config,
                         permission_checker=permission_checker,
                         card_generator=card_generator,
-                        need_translate=need_translate,
                     )
-                )
-            except Exception as e:
-                logger.error(f"[Relay] 解析失败 ({platform}/{resource_id}): {e}")
+                    if parsed_segments:
+                        await relay_service.forward_segments(bot, parsed_segments)
+                await bot.send(event, "已合并转发")
+                return
+            relay_service.append_recording_message(source_user_id, event.message)
+            return
 
+        relay_message = await relay_service.build_relay_message(bot, event.message)
+        await relay_service.forward_message(bot, relay_message)
+
+        parsed_segments = await collect_parsed_segments_from_messages(
+            messages=[event.message],
+            config=config,
+            permission_checker=permission_checker,
+            card_generator=card_generator,
+        )
         if parsed_segments:
             await relay_service.forward_segments(bot, parsed_segments)
         return
@@ -224,6 +231,41 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                 )
         except Exception as e:
             logger.error(f"[MediaParser] 解析失败 ({platform}/{resource_id}): {e}")
+
+
+async def collect_parsed_segments_from_messages(
+    messages: list[Message],
+    config: MediaParserConfig,
+    permission_checker: PermissionChecker,
+    card_generator: CardGenerator,
+) -> list[MessageSegment]:
+    from nonebot import logger
+
+    parsed_segments: list[MessageSegment] = []
+    for message in messages:
+        text = message.extract_plain_text()
+        if not text:
+            continue
+        need_translate = "翻译" in text
+        matches = LinkRouter.match(text)
+        if not matches:
+            continue
+        for platform, resource_id, parser in matches:
+            try:
+                parsed_segments.extend(
+                    await build_messages_for_match(
+                        platform=platform,
+                        resource_id=resource_id,
+                        parser=parser,
+                        config=config,
+                        permission_checker=permission_checker,
+                        card_generator=card_generator,
+                        need_translate=need_translate,
+                    )
+                )
+            except Exception as e:
+                logger.error(f"[Relay] 解析失败 ({platform}/{resource_id}): {e}")
+    return parsed_segments
 
 
 async def build_messages_for_match(

@@ -11,6 +11,8 @@ from .media_processor import MediaProcessor
 
 
 class RelayService:
+    _recording_messages: dict[int, list[Message]] = {}
+
     def __init__(self, config: MediaParserConfig):
         self.config = config
 
@@ -30,6 +32,25 @@ class RelayService:
             or self.config.media_parser_relay_target_private_ids
         )
 
+    def start_recording(self, user_id: int) -> bool:
+        key = int(user_id)
+        if key in self._recording_messages:
+            return False
+        self._recording_messages[key] = []
+        return True
+
+    def is_recording(self, user_id: int) -> bool:
+        return int(user_id) in self._recording_messages
+
+    def append_recording_message(self, user_id: int, message: Message) -> None:
+        key = int(user_id)
+        if key not in self._recording_messages:
+            return
+        self._recording_messages[key].append(message)
+
+    def finish_recording(self, user_id: int) -> list[Message]:
+        return self._recording_messages.pop(int(user_id), [])
+
     async def build_relay_message(self, bot: Bot, message: Message) -> Message:
         out = Message()
         for segment in message:
@@ -42,6 +63,48 @@ class RelayService:
     async def forward_segments(self, bot: Bot, segments: list[MessageSegment]) -> None:
         messages = [Message(segment) for segment in segments]
         await self.forward_messages(bot, messages, nickname="媒体解析", use_forward=True)
+
+    async def forward_recording(self, bot: Bot, messages: list[Message]) -> None:
+        relay_messages = [await self.build_relay_message(bot, message) for message in messages]
+        relay_messages = [message for message in relay_messages if message]
+        if not relay_messages:
+            return
+
+        for group_id in sorted(self.config.media_parser_relay_target_group_ids):
+            try:
+                await self._send_group_forward(bot, group_id, relay_messages, nickname="我的消息", timeout=120)
+            except asyncio.TimeoutError:
+                logger.warning(f"[Relay] 来源记录群合并转发超时: group_id={group_id}")
+                for message in relay_messages:
+                    try:
+                        await bot.call_api("send_group_msg", group_id=group_id, message=message)
+                    except Exception as e:
+                        logger.error(f"[Relay] 转发到群失败: group_id={group_id}, err={e}")
+            except Exception as e:
+                logger.warning(f"[Relay] 来源记录群合并转发失败: group_id={group_id}, err={e}")
+                for message in relay_messages:
+                    try:
+                        await bot.call_api("send_group_msg", group_id=group_id, message=message)
+                    except Exception as send_error:
+                        logger.error(f"[Relay] 转发到群失败: group_id={group_id}, err={send_error}")
+
+        for user_id in sorted(self.config.media_parser_relay_target_private_ids):
+            try:
+                await self._send_private_forward(bot, user_id, relay_messages, nickname="我的消息", timeout=120)
+            except asyncio.TimeoutError:
+                logger.warning(f"[Relay] 来源记录私聊合并转发超时: user_id={user_id}")
+                for message in relay_messages:
+                    try:
+                        await bot.call_api("send_private_msg", user_id=user_id, message=message)
+                    except Exception as e:
+                        logger.error(f"[Relay] 转发到私聊失败: user_id={user_id}, err={e}")
+            except Exception as e:
+                logger.warning(f"[Relay] 来源记录私聊合并转发失败: user_id={user_id}, err={e}")
+                for message in relay_messages:
+                    try:
+                        await bot.call_api("send_private_msg", user_id=user_id, message=message)
+                    except Exception as send_error:
+                        logger.error(f"[Relay] 转发到私聊失败: user_id={user_id}, err={send_error}")
 
     async def forward_messages(
         self, bot: Bot, messages: list[Message], nickname: str, use_forward: bool
@@ -90,6 +153,27 @@ class RelayService:
             )
         await asyncio.wait_for(
             bot.call_api("send_group_forward_msg", group_id=group_id, messages=forward_nodes),
+            timeout=timeout,
+        )
+
+    async def _send_private_forward(
+        self, bot: Bot, user_id: int, messages: list[Message], nickname: str, timeout: int
+    ) -> None:
+        forward_nodes = []
+        bot_id = int(bot.self_id)
+        for message in messages:
+            forward_nodes.append(
+                {
+                    "type": "node",
+                    "data": {
+                        "name": nickname,
+                        "uin": str(bot_id),
+                        "content": message,
+                    },
+                }
+            )
+        await asyncio.wait_for(
+            bot.call_api("send_private_forward_msg", user_id=user_id, messages=forward_nodes),
             timeout=timeout,
         )
 
