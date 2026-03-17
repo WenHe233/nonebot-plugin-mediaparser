@@ -209,7 +209,7 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                 except Exception as e:
                     logger.error(f"[MediaParser] 卡片生成失败 ({platform}): {e}")
 
-            if platform == "ehentai" and media_info.title:
+            if platform in ("ehentai", "jm") and media_info.title:
                 title_text = media_info.title_jpn or media_info.title
                 messages_to_send.append(MessageSegment.text(title_text))
 
