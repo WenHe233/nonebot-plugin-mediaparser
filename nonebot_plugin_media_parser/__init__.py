@@ -22,6 +22,7 @@ from .core.card_generator import CardGenerator
 from .core.link_router import LinkRouter
 from .core.media_processor import MediaProcessor
 from .core.permission import PermissionChecker
+from .core.relay import RelayService
 from .core.translator import Translator
 from .models.media import MediaFile
 
@@ -132,17 +133,55 @@ async def send_as_forward(
 
 @media_parser.handle()
 async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEvent):
-    """处理消息，解析其中的链接"""
     from nonebot import logger
 
-    # 获取配置
     config = get_config()
-
-    # 调试：输出关键配置
-    logger.debug(f"[MediaParser] forward_message={config.media_parser_forward_message}, convert_to_gif={config.media_parser_convert_to_gif}")
-
+    logger.debug(
+        f"[MediaParser] forward_message={config.media_parser_forward_message}, "
+        f"convert_to_gif={config.media_parser_convert_to_gif}, "
+        f"relay_enabled={config.media_parser_relay_enabled}"
+    )
     permission_checker = PermissionChecker(config)
     card_generator = CardGenerator()
+    relay_service = RelayService(config)
+
+    if isinstance(event, PrivateMessageEvent) and relay_service.should_relay(event):
+        if not relay_service.has_targets():
+            logger.warning("[Relay] 已启用但未配置目标群或私聊")
+            return
+
+        relay_message = await relay_service.build_relay_message(bot, event.message)
+        await relay_service.forward_message(bot, relay_message)
+
+        text = event.get_plaintext()
+        if not text:
+            return
+
+        need_translate = "翻译" in text
+        matches = LinkRouter.match(text)
+        if not matches:
+            return
+
+        parsed_segments: list[MessageSegment] = []
+        for platform, resource_id, parser in matches:
+            try:
+                parsed_segments.extend(
+                    await build_messages_for_match(
+                        platform=platform,
+                        resource_id=resource_id,
+                        parser=parser,
+                        config=config,
+                        permission_checker=permission_checker,
+                        card_generator=card_generator,
+                        need_translate=need_translate,
+                    )
+                )
+            except Exception as e:
+                logger.error(f"[Relay] 解析失败 ({platform}/{resource_id}): {e}")
+
+        if parsed_segments:
+            await relay_service.forward_segments(bot, parsed_segments)
+        return
 
     if isinstance(event, GroupMessageEvent) and not permission_checker.check_group(event):
         logger.debug(
@@ -164,93 +203,123 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
         return
 
     for platform, resource_id, parser in matches:
-        if not permission_checker.check_platform(platform):
-            logger.debug(f"[MediaParser] 平台未启用，跳过: platform={platform}, resource_id={resource_id}")
-            continue
-
         try:
-            media_info = await parser.parse(resource_id)
-
-            should_translate = False
-
-            if (
-                need_translate
-                and config.media_parser_translate_enabled
-                and config.media_parser_translate_api_key
-                and permission_checker.check_translate_platform(platform)
-            ):
-                should_translate = True
-            elif (
-                config.media_parser_auto_translate_enabled
-                and config.media_parser_translate_api_key
-                and permission_checker.check_auto_translate_platform(platform)
-                and Translator.should_auto_translate(
-                    media_info, config.media_parser_auto_translate_min_chars
+            messages_to_send = await build_messages_for_match(
+                platform=platform,
+                resource_id=resource_id,
+                parser=parser,
+                config=config,
+                permission_checker=permission_checker,
+                card_generator=card_generator,
+                need_translate=need_translate,
+            )
+            if messages_to_send:
+                await dispatch_messages(
+                    bot=bot,
+                    event=event,
+                    messages_to_send=messages_to_send,
+                    config=config,
+                    platform=platform,
+                    resource_id=resource_id,
                 )
-            ):
-                should_translate = True
-                logger.debug(f"[MediaParser] 自动翻译触发 ({platform})")
-
-            if should_translate:
-                try:
-                    translator = Translator(config)
-                    media_info = await translator.translate_media_info(media_info)
-                except Exception as e:
-                    logger.error(f"[MediaParser] 翻译失败 ({platform}): {e}")
-
-            messages_to_send: list[MessageSegment] = []
-
-            if config.media_parser_send_card:
-                try:
-                    card_image = await card_generator.generate(
-                        media_info, preview_image_url=media_info.thumbnail
-                    )
-                    messages_to_send.append(MessageSegment.image(card_image))
-                except Exception as e:
-                    logger.error(f"[MediaParser] 卡片生成失败 ({platform}): {e}")
-
-            if platform in ("ehentai", "jm") and media_info.title:
-                title_text = media_info.title_jpn or media_info.title
-                messages_to_send.append(MessageSegment.text(title_text))
-
-            if config.media_parser_send_media:
-                try:
-                    media_files = await parser.download_media(media_info)
-                    for file in media_files:
-                        msg_segment = await process_media_file(file, config)
-                        if msg_segment:
-                            messages_to_send.append(msg_segment)
-                except Exception as e:
-                    logger.error(f"[MediaParser] 媒体下载失败 ({platform}): {e}")
-
-            if not messages_to_send:
-                logger.warning(f"[MediaParser] 无可发送消息: platform={platform}, resource_id={resource_id}")
-                continue
-
-            if config.media_parser_forward_message and isinstance(event, GroupMessageEvent):
-                try:
-                    await send_as_forward(bot, event, messages_to_send, nickname="媒体解析", timeout=120)
-                except asyncio.TimeoutError:
-                    logger.warning("[MediaParser] 合并转发消息发送超时，可能是媒体文件过大")
-                except Exception as e:
-                    logger.warning(f"[MediaParser] 合并转发消息发送失败: {e}")
-                    for index, msg in enumerate(messages_to_send, start=1):
-                        try:
-                            await bot.send(event, msg)
-                        except Exception as send_err:
-                            logger.error(
-                                f"[MediaParser] 回退逐条发送失败: platform={platform}, "
-                                f"resource_id={resource_id}, index={index}, err={send_err}"
-                            )
-            else:
-                for index, msg in enumerate(messages_to_send, start=1):
-                    try:
-                        await bot.send(event, msg)
-                    except Exception as send_err:
-                        logger.error(
-                            f"[MediaParser] 逐条发送失败: platform={platform}, "
-                            f"resource_id={resource_id}, index={index}, err={send_err}"
-                        )
-
         except Exception as e:
             logger.error(f"[MediaParser] 解析失败 ({platform}/{resource_id}): {e}")
+
+
+async def build_messages_for_match(
+    platform: str,
+    resource_id: str,
+    parser,
+    config: MediaParserConfig,
+    permission_checker: PermissionChecker,
+    card_generator: CardGenerator,
+    need_translate: bool,
+) -> list[MessageSegment]:
+    from nonebot import logger
+
+    if not permission_checker.check_platform(platform):
+        logger.debug(f"[MediaParser] 平台未启用，跳过: platform={platform}, resource_id={resource_id}")
+        return []
+
+    media_info = await parser.parse(resource_id)
+
+    should_translate = False
+    if (
+        need_translate
+        and config.media_parser_translate_enabled
+        and config.media_parser_translate_api_key
+        and permission_checker.check_translate_platform(platform)
+    ):
+        should_translate = True
+    elif (
+        config.media_parser_auto_translate_enabled
+        and config.media_parser_translate_api_key
+        and permission_checker.check_auto_translate_platform(platform)
+        and Translator.should_auto_translate(media_info, config.media_parser_auto_translate_min_chars)
+    ):
+        should_translate = True
+        logger.debug(f"[MediaParser] 自动翻译触发 ({platform})")
+
+    if should_translate:
+        try:
+            translator = Translator(config)
+            media_info = await translator.translate_media_info(media_info)
+        except Exception as e:
+            logger.error(f"[MediaParser] 翻译失败 ({platform}): {e}")
+
+    messages_to_send: list[MessageSegment] = []
+
+    if config.media_parser_send_card:
+        try:
+            card_image = await card_generator.generate(media_info, preview_image_url=media_info.thumbnail)
+            messages_to_send.append(MessageSegment.image(card_image))
+        except Exception as e:
+            logger.error(f"[MediaParser] 卡片生成失败 ({platform}): {e}")
+
+    if platform in ("ehentai", "jm") and media_info.title:
+        title_text = media_info.title_jpn or media_info.title
+        messages_to_send.append(MessageSegment.text(title_text))
+
+    if config.media_parser_send_media:
+        try:
+            media_files = await parser.download_media(media_info)
+            for file in media_files:
+                msg_segment = await process_media_file(file, config)
+                if msg_segment:
+                    messages_to_send.append(msg_segment)
+        except Exception as e:
+            logger.error(f"[MediaParser] 媒体下载失败 ({platform}): {e}")
+
+    if not messages_to_send:
+        logger.warning(f"[MediaParser] 无可发送消息: platform={platform}, resource_id={resource_id}")
+
+    return messages_to_send
+
+
+async def dispatch_messages(
+    bot: Bot,
+    event: GroupMessageEvent | PrivateMessageEvent,
+    messages_to_send: list[MessageSegment],
+    config: MediaParserConfig,
+    platform: str,
+    resource_id: str,
+) -> None:
+    from nonebot import logger
+
+    if config.media_parser_forward_message and isinstance(event, GroupMessageEvent):
+        try:
+            await send_as_forward(bot, event, messages_to_send, nickname="媒体解析", timeout=120)
+            return
+        except asyncio.TimeoutError:
+            logger.warning("[MediaParser] 合并转发消息发送超时，可能是媒体文件过大")
+        except Exception as e:
+            logger.warning(f"[MediaParser] 合并转发消息发送失败: {e}")
+
+    for index, msg in enumerate(messages_to_send, start=1):
+        try:
+            await bot.send(event, msg)
+        except Exception as send_err:
+            logger.error(
+                f"[MediaParser] 逐条发送失败: platform={platform}, "
+                f"resource_id={resource_id}, index={index}, err={send_err}"
+            )

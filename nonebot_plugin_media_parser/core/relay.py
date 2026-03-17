@@ -1,0 +1,107 @@
+import asyncio
+import base64
+from pathlib import Path
+
+import httpx
+from nonebot import logger
+from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment, PrivateMessageEvent
+
+from ..config import MediaParserConfig
+from .media_processor import MediaProcessor
+
+
+class RelayService:
+    def __init__(self, config: MediaParserConfig):
+        self.config = config
+
+    def should_relay(self, event: PrivateMessageEvent) -> bool:
+        if not self.config.media_parser_relay_enabled:
+            return False
+        if not isinstance(event, PrivateMessageEvent):
+            return False
+        source_user_ids = self.config.media_parser_relay_source_user_id
+        if not source_user_ids:
+            return False
+        return int(event.user_id) in {int(user_id) for user_id in source_user_ids}
+
+    def has_targets(self) -> bool:
+        return bool(
+            self.config.media_parser_relay_target_group_ids
+            or self.config.media_parser_relay_target_private_ids
+        )
+
+    async def build_relay_message(self, bot: Bot, message: Message) -> Message:
+        out = Message()
+        for segment in message:
+            out.append(await self._rewrite_segment(bot, segment))
+        return out
+
+    async def forward_message(self, bot: Bot, message: Message) -> None:
+        for group_id in sorted(self.config.media_parser_relay_target_group_ids):
+            try:
+                await bot.call_api("send_group_msg", group_id=group_id, message=message)
+            except Exception as e:
+                logger.error(f"[Relay] 转发到群失败: group_id={group_id}, err={e}")
+
+        for user_id in sorted(self.config.media_parser_relay_target_private_ids):
+            try:
+                await bot.call_api("send_private_msg", user_id=user_id, message=message)
+            except Exception as e:
+                logger.error(f"[Relay] 转发到私聊失败: user_id={user_id}, err={e}")
+
+    async def forward_segments(self, bot: Bot, segments: list[MessageSegment]) -> None:
+        for segment in segments:
+            await self.forward_message(bot, Message(segment))
+
+    async def _rewrite_segment(self, bot: Bot, segment: MessageSegment) -> MessageSegment:
+        if not self.config.media_parser_modify_hash:
+            return segment
+
+        if segment.type not in {"image", "video", "record"}:
+            return segment
+
+        data = await self._get_segment_bytes(bot, segment)
+        if not data:
+            return segment
+
+        if segment.type == "image":
+            return MessageSegment.image(MediaProcessor.modify_hash_for_image(data))
+
+        modified = MediaProcessor.modify_hash(data)
+        payload = f"base64://{base64.b64encode(modified).decode()}"
+        if segment.type == "video":
+            return MessageSegment.video(payload)
+        return MessageSegment.record(payload)
+
+    async def _get_segment_bytes(self, bot: Bot, segment: MessageSegment) -> bytes | None:
+        url = segment.data.get("url")
+        if isinstance(url, str) and url:
+            data = await self._download_bytes(url)
+            if data:
+                return data
+
+        if segment.type == "image":
+            file_id = segment.data.get("file")
+            if isinstance(file_id, str) and file_id:
+                try:
+                    data = await bot.call_api("get_image", file=file_id)
+                    file_path = data.get("file")
+                    if isinstance(file_path, str) and file_path:
+                        return await asyncio.to_thread(Path(file_path).read_bytes)
+                except Exception as e:
+                    logger.warning(f"[Relay] 获取图片原始数据失败: file={file_id}, err={e}")
+
+        return None
+
+    async def _download_bytes(self, url: str) -> bytes | None:
+        try:
+            async with httpx.AsyncClient(
+                timeout=self.config.media_parser_timeout,
+                proxy=self.config.media_parser_proxy if self.config.media_parser_proxy else None,
+            ) as client:
+                response = await client.get(url)
+                if response.status_code == 200:
+                    return response.content
+        except Exception as e:
+            logger.warning(f"[Relay] 下载媒体失败: url={url}, err={e}")
+        return None

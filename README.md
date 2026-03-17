@@ -12,7 +12,8 @@
 - 🖼️ **预览卡片**：各平台专属模板 + 通用模板，自适应宽度
 - 🌐 **翻译功能**：支持手动翻译与自动翻译，按平台独立开关，兼容 OpenAI 接口
 - 📦 **合并转发**：可配置合并转发模式，避免刷屏（含超时保护，防止大文件重复发送）
-- 🔒 **防屏蔽处理**：自动修改文件哈希，降低屏蔽风险
+- � **私聊来源转发**：支持指定来源 QQ，转发到指定群聊/私聊，媒体自动改 hash
+- �🔒 **防屏蔽处理**：自动修改文件哈希，降低屏蔽风险
 - ⚙️ **灵活配置**：支持模块开关、黑白名单、GIF 转换开关等
 - 🧩 **高可扩展性**：统一解析器接口，添加新平台仅需 4 步
 
@@ -84,6 +85,10 @@ MEDIA_PARSER_SEND_MEDIA=true
 MEDIA_PARSER_MODIFY_HASH=true
 MEDIA_PARSER_CONVERT_TO_GIF=true
 MEDIA_PARSER_FORWARD_MESSAGE=false
+MEDIA_PARSER_RELAY_ENABLED=false
+MEDIA_PARSER_RELAY_SOURCE_USER_ID=[]
+MEDIA_PARSER_RELAY_TARGET_GROUP_IDS=[]
+MEDIA_PARSER_RELAY_TARGET_PRIVATE_IDS=[]
 
 # 网络设置
 MEDIA_PARSER_TIMEOUT=30
@@ -132,6 +137,14 @@ MEDIA_PARSER_AUTO_TRANSLATE_MIN_CHARS=20
 - **自动翻译**：开启 `MEDIA_PARSER_AUTO_TRANSLATE_ENABLED=true` 后，满足平台开关与最小字符数阈值时自动触发
 - **触发条件**：翻译总开关开启、配置了 `MEDIA_PARSER_TRANSLATE_API_KEY`、对应平台翻译开关开启
 
+### 私聊来源转发
+
+- **启用转发**：`MEDIA_PARSER_RELAY_ENABLED=true`
+- **来源账号**：`MEDIA_PARSER_RELAY_SOURCE_USER_ID=[123456789,987654321]`
+- **目标列表**：`MEDIA_PARSER_RELAY_TARGET_GROUP_IDS=[111111,222222]`、`MEDIA_PARSER_RELAY_TARGET_PRIVATE_IDS=[333333]`
+- **转发规则**：来源私聊消息若命中可解析链接，则转发原消息并附带解析结果；若未命中则直接转发原消息
+- **媒体处理**：原消息中图片/视频/语音会先改 hash 再转发
+
 ## 项目结构
 
 ```
@@ -148,7 +161,8 @@ nonebot-plugin-media-parser/
     │   ├── card_generator.py       # 卡片生成（模板路由）
     │   ├── link_router.py          # 链接识别 & 解析器路由
     │   ├── media_processor.py      # 哈希修改 & 文件处理
-    │   └── permission.py           # 权限 & 平台开关检查
+    │   ├── permission.py           # 权限 & 平台开关检查
+    │   └── relay.py                # 私聊来源转发
     ├── parsers/
     │   ├── base.py                 # 解析器基类
     │   ├── twitter.py              # Twitter 解析器

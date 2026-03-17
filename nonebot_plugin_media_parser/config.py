@@ -42,6 +42,10 @@ class MediaParserConfig(BaseModel):
     media_parser_convert_to_gif: bool = True
     # 是否使用合并转发发送（减少刷屏）
     media_parser_forward_message: bool = False
+    media_parser_relay_enabled: bool = False
+    media_parser_relay_source_user_id: Set[int] = set()
+    media_parser_relay_target_group_ids: Set[int] = set()
+    media_parser_relay_target_private_ids: Set[int] = set()
 
     # ========== 网络设置 ==========
     # 请求超时时间（秒）
