@@ -1,6 +1,6 @@
 # Nonebot 媒体解析插件
 
-自动解析 Twitter、Pixiv、E-hentai、NGA 链接，生成预览卡片并发送媒体文件。
+自动解析 Twitter、Pixiv、E-hentai、NGA、JM 链接，生成预览卡片并发送媒体文件。
 
 ## 功能特性
 
@@ -8,7 +8,9 @@
 - 🎨 **Pixiv 解析**：支持插画、多图、Ugoira 动图（自动转 GIF）
 - 📚 **E-hentai 解析**：支持画廊解析（支持 Cookies 访问 exhentai/赞助画廊），优先显示日文标题
 - 💬 **NGA 解析**：支持帖子解析，显示首楼内容、附件图片，NGA 风格深色卡片
+- 🈲 **JM 解析**：支持 `jm123456` 与专辑链接解析，返回封面、标题、标签，并单独发送标题文本
 - 🖼️ **预览卡片**：各平台专属模板 + 通用模板，自适应宽度
+- 🌐 **翻译功能**：支持手动翻译与自动翻译，按平台独立开关，兼容 OpenAI 接口
 - 📦 **合并转发**：可配置合并转发模式，避免刷屏（含超时保护，防止大文件重复发送）
 - 🔒 **防屏蔽处理**：自动修改文件哈希，降低屏蔽风险
 - ⚙️ **灵活配置**：支持模块开关、黑白名单、GIF 转换开关等
@@ -70,6 +72,7 @@ MEDIA_PARSER_TWITTER_ENABLED=true
 MEDIA_PARSER_PIXIV_ENABLED=true
 MEDIA_PARSER_EHENTAI_ENABLED=false
 MEDIA_PARSER_NGA_ENABLED=true
+MEDIA_PARSER_JM_ENABLED=false
 
 # 群组控制（whitelist / blacklist）
 MEDIA_PARSER_GROUP_MODE=blacklist
@@ -90,6 +93,27 @@ MEDIA_PARSER_PROXY=
 MEDIA_PARSER_PIXIV_MIRROR=i.pixiv.re
 MEDIA_PARSER_EHENTAI_COOKIES=
 MEDIA_PARSER_NGA_COOKIES=
+
+# 翻译设置
+MEDIA_PARSER_TRANSLATE_ENABLED=false
+MEDIA_PARSER_TRANSLATE_TWITTER=true
+MEDIA_PARSER_TRANSLATE_PIXIV=true
+MEDIA_PARSER_TRANSLATE_EHENTAI=false
+MEDIA_PARSER_TRANSLATE_NGA=false
+MEDIA_PARSER_TRANSLATE_JM=false
+MEDIA_PARSER_TRANSLATE_API_BASE=https://api.openai.com/v1
+MEDIA_PARSER_TRANSLATE_API_KEY=
+MEDIA_PARSER_TRANSLATE_MODEL=gpt-4o-mini
+MEDIA_PARSER_TRANSLATE_TARGET_LANG=简体中文
+
+# 自动翻译设置
+MEDIA_PARSER_AUTO_TRANSLATE_ENABLED=false
+MEDIA_PARSER_AUTO_TRANSLATE_TWITTER=true
+MEDIA_PARSER_AUTO_TRANSLATE_PIXIV=false
+MEDIA_PARSER_AUTO_TRANSLATE_EHENTAI=false
+MEDIA_PARSER_AUTO_TRANSLATE_NGA=false
+MEDIA_PARSER_AUTO_TRANSLATE_JM=false
+MEDIA_PARSER_AUTO_TRANSLATE_MIN_CHARS=20
 ```
 
 ## 使用
@@ -100,6 +124,13 @@ MEDIA_PARSER_NGA_COOKIES=
 - **Pixiv**：`https://www.pixiv.net/artworks/123456789`（支持 phixiv 镜像链接）
 - **E-hentai**：`https://e-hentai.org/g/123456/abcdef1234/`（支持 exhentai）
 - **NGA**：`https://bbs.nga.cn/read.php?tid=12345678`（支持 ngabbs.com / nga.178.com）
+- **JM**：`jm123456` 或 `https://18comic.xxx/album/123456`（支持大小写 `JM`）
+
+### 翻译用法
+
+- **手动翻译**：消息中包含“翻译”关键词并携带链接，例如：`翻译 https://x.com/...`
+- **自动翻译**：开启 `MEDIA_PARSER_AUTO_TRANSLATE_ENABLED=true` 后，满足平台开关与最小字符数阈值时自动触发
+- **触发条件**：翻译总开关开启、配置了 `MEDIA_PARSER_TRANSLATE_API_KEY`、对应平台翻译开关开启
 
 ## 项目结构
 
@@ -123,7 +154,8 @@ nonebot-plugin-media-parser/
     │   ├── twitter.py              # Twitter 解析器
     │   ├── pixiv.py                # Pixiv 解析器
     │   ├── ehentai.py              # E-hentai 解析器
-    │   └── nga.py                  # NGA 解析器
+    │   ├── nga.py                  # NGA 解析器
+    │   └── jm.py                   # JM 解析器
     ├── models/
     │   └── media.py                # MediaInfo / MediaFile 数据模型
     ├── templates/
