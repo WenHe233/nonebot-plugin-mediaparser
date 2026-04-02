@@ -107,6 +107,10 @@ body {
 }
 
 .tweet-main {
+    margin-left: 0;
+}
+
+.tweet-main.thread-aligned {
     margin-left: 58px;
 }
 
@@ -302,18 +306,19 @@ body {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 18px;
+    gap: 14px;
     flex-wrap: nowrap;
-    margin-top: 12px;
+    margin-top: 10px;
+    padding: 0 8px;
 }
 
 /* 日期 */
 .tweet-date {
-    font-size: 14px;
+    font-size: 13px;
     color: #71767b;
-    padding: 8px 0;
+    padding: 6px 0;
     border-bottom: 1px solid #38444d;
-    margin-bottom: 8px;
+    margin-bottom: 6px;
 }
 
 /* 互动统计栏 */
@@ -322,7 +327,7 @@ body {
     align-items: center;
     justify-content: space-between;
     gap: 20px;
-    padding: 10px 0 4px;
+    padding: 8px 8px 2px;
 }
 
 .tweet-stats-group {
@@ -332,6 +337,11 @@ body {
     min-width: 0;
 }
 
+.tweet-stats.no-right-group .tweet-stats-group {
+    width: 100%;
+    justify-content: space-between;
+}
+
 .tweet-stats-group-right {
     margin-left: auto;
 }
@@ -339,8 +349,8 @@ body {
 .stat-item {
     display: flex;
     align-items: center;
-    gap: 7px;
-    font-size: 13px;
+    gap: 6px;
+    font-size: 12px;
     color: #71767b;
     flex-shrink: 0;
 }
@@ -349,15 +359,15 @@ body {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 24px;
-    height: 24px;
+    width: 22px;
+    height: 22px;
     color: #71767b;
     line-height: 1;
 }
 
 .stat-svg {
-    width: 22px;
-    height: 22px;
+    width: 20px;
+    height: 20px;
     fill: none;
     stroke: currentColor;
     stroke-width: 1.9;
@@ -368,7 +378,7 @@ body {
 .stat-value {
     color: #e7e9ea;
     font-weight: 400;
-    font-size: 14px;
+    font-size: 13px;
     letter-spacing: -0.01em;
 }
 

@@ -116,7 +116,7 @@
             </div>
         </div>
 
-        <div class="tweet-main">
+        <div class="tweet-main{% if reply_chain %} thread-aligned{% endif %}">
             {% if text %}
             <div class="tweet-text">{{ text | safe }}</div>
             {% endif %}
@@ -174,7 +174,7 @@
             <div class="tweet-date">{{ date_formatted }}</div>
             {% endif %}
 
-            <div class="tweet-stats">
+            <div class="tweet-stats{% if not views %} no-right-group{% endif %}">
                 <div class="tweet-stats-group">
                 {% if replies_count %}
                 <div class="stat-item">
