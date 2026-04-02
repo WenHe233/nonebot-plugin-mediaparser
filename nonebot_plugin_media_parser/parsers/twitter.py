@@ -18,6 +18,7 @@ class TwitterParser(BaseParser):
 
     platform = "twitter"
     API_BASE = "https://api.vxtwitter.com"
+    MAX_REPLY_CHAIN_DEPTH = 10
 
     def _extract_media(self, data: dict) -> list[dict]:
         """从推文数据中提取媒体信息"""
@@ -44,6 +45,7 @@ class TwitterParser(BaseParser):
     def _extract_tweet_info(self, data: dict) -> dict:
         """从推文数据中提取基本信息（用于 QRT 和回复原推）"""
         media_urls = self._extract_media(data)
+        qrt_data = data.get("qrt")
         return {
             "text": data.get("text", ""),
             "user_name": data.get("user_name", "Unknown"),
@@ -56,6 +58,9 @@ class TwitterParser(BaseParser):
             "media_urls": media_urls,
             "thumbnail": self._extract_thumbnail(media_urls),
             "tweet_id": data.get("tweetID", ""),
+            "url": data.get("tweetURL")
+            or f"https://twitter.com/i/status/{data.get('tweetID', '')}",
+            "quote_tweet": self._extract_tweet_info(qrt_data) if qrt_data else None,
         }
 
     async def _fetch_tweet(self, tweet_id: str, client: httpx.AsyncClient) -> dict | None:
@@ -68,6 +73,37 @@ class TwitterParser(BaseParser):
         except Exception as e:
             logger.debug(f"[TwitterParser] Failed to fetch tweet {tweet_id}: {e}")
             return None
+
+    async def _fetch_reply_chain(
+        self,
+        reply_to_id: str,
+        client: httpx.AsyncClient,
+    ) -> list[dict]:
+        """递归回溯完整回复链，返回从源头到直接父推文的列表"""
+        chain: list[dict] = []
+        visited: set[str] = set()
+        current_id = reply_to_id
+
+        while (
+            current_id
+            and current_id not in visited
+            and len(chain) < self.MAX_REPLY_CHAIN_DEPTH
+        ):
+            visited.add(current_id)
+            logger.debug(f"[TwitterParser] Fetching reply chain tweet {current_id}")
+            reply_data = await self._fetch_tweet(current_id, client)
+            if not reply_data:
+                break
+
+            chain.append(self._extract_tweet_info(reply_data))
+
+            next_id = reply_data.get("replyingToID")
+            if not next_id or next_id in visited or next_id == reply_data.get("tweetID"):
+                break
+            current_id = next_id
+
+        chain.reverse()
+        return chain
 
     async def parse(self, resource_id: str) -> MediaInfo:
         """
@@ -103,20 +139,24 @@ class TwitterParser(BaseParser):
             qrt_data = data.get("qrt")
             if qrt_data:
                 quote_tweet = self._extract_tweet_info(qrt_data)
-                logger.debug(f"[TwitterParser] Found quote tweet from @{quote_tweet['user_screen_name']}")
+                logger.debug(
+                    f"[TwitterParser] Found quote tweet from @{quote_tweet['user_screen_name']}"
+                )
 
             # 解析回复信息
             reply_to_user = data.get("replyingTo")
             reply_to_tweet = None
+            reply_chain: list[dict] = []
             replying_to_id = data.get("replyingToID")
 
             if reply_to_user and replying_to_id:
-                # 额外请求获取被回复的推文内容
-                logger.debug(f"[TwitterParser] Fetching reply-to tweet {replying_to_id}")
-                reply_data = await self._fetch_tweet(replying_to_id, client)
-                if reply_data:
-                    reply_to_tweet = self._extract_tweet_info(reply_data)
-                    logger.debug(f"[TwitterParser] Got reply-to tweet from @{reply_to_tweet['user_screen_name']}")
+                reply_chain = await self._fetch_reply_chain(replying_to_id, client)
+                if reply_chain:
+                    reply_to_tweet = reply_chain[-1]
+                    logger.debug(
+                        f"[TwitterParser] Got reply chain depth {len(reply_chain)} "
+                        f"(direct parent @{reply_to_tweet['user_screen_name']})"
+                    )
 
         return MediaInfo(
             platform=self.platform,
@@ -138,6 +178,7 @@ class TwitterParser(BaseParser):
             quote_tweet=quote_tweet,
             reply_to_user=reply_to_user,
             reply_to_tweet=reply_to_tweet,
+            reply_chain=reply_chain,
         )
 
     async def download_media(self, media_info: MediaInfo) -> list[MediaFile]:

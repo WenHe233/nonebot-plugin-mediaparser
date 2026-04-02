@@ -94,8 +94,8 @@ class Translator:
             total_chars += calc(media_info.description)
             if media_info.quote_tweet:
                 total_chars += calc(media_info.quote_tweet.get("text", ""))
-            if media_info.reply_to_tweet:
-                total_chars += calc(media_info.reply_to_tweet.get("text", ""))
+            for reply_tweet in media_info.reply_chain:
+                total_chars += calc(reply_tweet.get("text", ""))
         elif media_info.platform == "pixiv":
             total_chars += calc(media_info.title)
             total_chars += calc(media_info.description)
@@ -259,11 +259,13 @@ class Translator:
                 texts[key] = media_info.quote_tweet["text"]
                 field_mapping[key] = "quote_tweet.text"
                 counter += 1
-            # 回复原推
-            if media_info.reply_to_tweet and media_info.reply_to_tweet.get("text"):
+            # 回复链
+            for index, reply_tweet in enumerate(media_info.reply_chain):
+                if not reply_tweet.get("text"):
+                    continue
                 key = str(counter)
-                texts[key] = media_info.reply_to_tweet["text"]
-                field_mapping[key] = "reply_to_tweet.text"
+                texts[key] = reply_tweet["text"]
+                field_mapping[key] = f"reply_chain.{index}.text"
                 counter += 1
 
         elif platform == "pixiv":
@@ -331,8 +333,18 @@ class Translator:
                 media_info.translated_description = translation
             elif field == "quote_tweet.text" and media_info.quote_tweet:
                 media_info.quote_tweet["translated_text"] = translation
-            elif field == "reply_to_tweet.text" and media_info.reply_to_tweet:
-                media_info.reply_to_tweet["translated_text"] = translation
+            elif field.startswith("reply_chain."):
+                parts = field.split(".")
+                if len(parts) == 3 and parts[2] == "text":
+                    try:
+                        reply_index = int(parts[1])
+                    except ValueError:
+                        continue
+                    if 0 <= reply_index < len(media_info.reply_chain):
+                        media_info.reply_chain[reply_index]["translated_text"] = translation
+
+        if media_info.reply_chain:
+            media_info.reply_to_tweet = media_info.reply_chain[-1]
 
         logger.info(
             f"[Translator] Translated {platform} "

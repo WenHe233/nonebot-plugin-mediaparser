@@ -45,6 +45,7 @@ class MediaInfo(BaseModel):
     quote_tweet: dict | None = None  # 引用推文数据 (QRT)
     reply_to_user: str | None = None  # 被回复的用户名
     reply_to_tweet: dict | None = None  # 被回复的推文数据
+    reply_chain: list[dict] = []  # 完整回复链（从源头到直接父推文）
     # 翻译字段（可选）
     translated_title: str | None = None  # 翻译后的标题
     translated_description: str | None = None  # 翻译后的描述/正文

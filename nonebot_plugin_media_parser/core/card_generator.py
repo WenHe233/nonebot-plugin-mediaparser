@@ -108,37 +108,32 @@ class CardGenerator:
         self, media_info: MediaInfo, preview_image_url: str | None = None
     ) -> bytes:
         """生成推特专用卡片"""
-        # 格式化引用推文的日期，高亮文本
-        qt_data = media_info.quote_tweet
-        if qt_data:
-            if qt_data.get("date"):
-                qt_data["date_formatted"] = self._format_date(qt_data["date"])
-            if qt_data.get("text"):
-                qt_data["text"] = self._highlight_text(qt_data["text"])
-
-        reply_data = media_info.reply_to_tweet
-        if reply_data and reply_data.get("text"):
-            reply_data["text"] = self._highlight_text(reply_data["text"])
+        reply_chain = [self._prepare_tweet(tweet) for tweet in media_info.reply_chain]
+        current_tweet = self._prepare_tweet(
+            {
+                "text": media_info.description,
+                "translated_text": media_info.translated_description,
+                "user_name": media_info.author,
+                "user_screen_name": media_info.author_id,
+                "user_avatar": media_info.user_avatar,
+                "date": media_info.date,
+                "likes": media_info.likes,
+                "retweets": media_info.retweets,
+                "replies": media_info.replies_count,
+                "media_urls": media_info.media_urls,
+                "thumbnail": preview_image_url or media_info.thumbnail,
+                "preview_image": preview_image_url,
+                "quote_tweet": media_info.quote_tweet,
+                "url": media_info.url,
+                "is_current": True,
+            }
+        )
 
         template_data = {
-            "author": media_info.author,
-            "handle": media_info.author_id,
-            "user_avatar": media_info.user_avatar,
-            "text": self._highlight_text(media_info.description),
-            "date_formatted": self._format_date(media_info.date),
-            "likes": self._format_number(media_info.likes),
-            "retweets": self._format_number(media_info.retweets),
-            "replies_count": self._format_number(media_info.replies_count),
             "url": media_info.url,
-            "preview_image": preview_image_url,
-            "media_urls": media_info.media_urls,
-            # 引用推文
-            "quote_tweet": qt_data,
-            # 回复信息
+            "thread_tweets": [*reply_chain, current_tweet],
+            "reply_chain": reply_chain,
             "reply_to_user": media_info.reply_to_user,
-            "reply_to_tweet": reply_data,
-            # 翻译字段
-            "translated_text": media_info.translated_description,
         }
 
         pic = await template_to_pic(
@@ -152,6 +147,29 @@ class CardGenerator:
             wait=2,
         )
         return pic
+
+    def _prepare_tweet(self, tweet_data: dict | None) -> dict | None:
+        """为 Twitter 模板预处理单条推文数据"""
+        if not tweet_data:
+            return None
+
+        prepared = dict(tweet_data)
+        if prepared.get("date"):
+            prepared["date_formatted"] = self._format_date(prepared["date"])
+        if prepared.get("text"):
+            prepared["text"] = self._highlight_text(prepared["text"])
+        if prepared.get("quote_tweet"):
+            prepared["quote_tweet"] = self._prepare_tweet(prepared["quote_tweet"])
+
+        likes = prepared.get("likes")
+        retweets = prepared.get("retweets")
+        replies = prepared.get("replies")
+        prepared["likes_formatted"] = self._format_number(likes) if likes else ""
+        prepared["retweets_formatted"] = self._format_number(retweets) if retweets else ""
+        prepared["replies_formatted"] = self._format_number(replies) if replies else ""
+        prepared["media_urls"] = prepared.get("media_urls") or []
+
+        return prepared
 
     async def _generate_nga(self, media_info: MediaInfo) -> bytes:
         """生成 NGA 专用卡片"""
