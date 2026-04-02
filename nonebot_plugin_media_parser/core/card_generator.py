@@ -224,7 +224,10 @@ class CardGenerator:
             # 转为东八区
             from datetime import timedelta, timezone
             dt_cst = dt.astimezone(timezone(timedelta(hours=8)))
-            return dt_cst.strftime("%H:%M · %Y年%m月%d日")
+            return (
+                f"{dt_cst.year}年{dt_cst.month}月{dt_cst.day}日 "
+                f"{dt_cst.hour:02d}:{dt_cst.minute:02d}"
+            )
         except (ValueError, TypeError):
             return date_str
 

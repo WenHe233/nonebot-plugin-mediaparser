@@ -48,10 +48,12 @@
                     <div class="ro-header">
                         <span class="ro-name">{{ reply.user_name }}</span>
                         <span class="ro-handle">@{{ reply.user_screen_name }}</span>
-                        {% if reply.date_formatted %}
-                        <span class="ro-date">· {{ reply.date_formatted }}</span>
-                        {% endif %}
                     </div>
+                    {% if reply.date_formatted %}
+                    <div class="ro-meta">
+                        <span class="ro-date">· {{ reply.date_formatted }}</span>
+                    </div>
+                    {% endif %}
                     {% if reply.reply_to_user %}
                     <div class="reply-target">回复 <span>@{{ reply.reply_to_user }}</span></div>
                     {% endif %}

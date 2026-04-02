@@ -114,6 +114,7 @@ body {
     font-size: 13px;
     line-height: 1.35;
     color: #1d9bf0;
+    margin-bottom: 6px;
 }
 
 .reply-target span {
@@ -250,7 +251,7 @@ body {
     display: flex;
     align-items: center;
     gap: 6px;
-    margin-bottom: 8px;
+    margin-bottom: 2px;
     flex-wrap: wrap;
 }
 
@@ -266,6 +267,10 @@ body {
     color: #71767b;
 }
 
+.ro-meta {
+    margin-bottom: 4px;
+}
+
 .ro-text {
     font-size: 15px;
     line-height: 1.5;
@@ -277,7 +282,7 @@ body {
 
 .reply-target + .ro-text,
 .reply-target + .tweet-text {
-    margin-top: 8px;
+    margin-top: 0;
 }
 
 .ro-media {
