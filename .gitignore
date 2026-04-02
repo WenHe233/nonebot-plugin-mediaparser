@@ -74,3 +74,4 @@ Media Parser Plugin Dev.md
 *.bak
 *.tmp
 temp/
+preview/

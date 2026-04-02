@@ -20,6 +20,17 @@ class TwitterParser(BaseParser):
     API_BASE = "https://api.vxtwitter.com"
     MAX_REPLY_CHAIN_DEPTH = 10
 
+    @staticmethod
+    def _extract_views(data: dict) -> int | None:
+        """提取浏览量，兼容不同字段命名"""
+        for key in ("views", "view_count", "views_count"):
+            value = data.get(key)
+            if isinstance(value, int):
+                return value
+            if isinstance(value, str) and value.isdigit():
+                return int(value)
+        return None
+
     def _extract_media(self, data: dict) -> list[dict]:
         """从推文数据中提取媒体信息"""
         media_urls = []
@@ -55,6 +66,7 @@ class TwitterParser(BaseParser):
             "likes": data.get("likes", 0),
             "retweets": data.get("retweets", 0),
             "replies": data.get("replies", 0),
+            "views": self._extract_views(data),
             "media_urls": media_urls,
             "thumbnail": self._extract_thumbnail(media_urls),
             "tweet_id": data.get("tweetID", ""),
@@ -167,6 +179,7 @@ class TwitterParser(BaseParser):
             author=data.get("user_name", "Unknown"),
             author_id=data.get("user_screen_name", ""),
             likes=data.get("likes", 0),
+            views=self._extract_views(data),
             retweets=data.get("retweets", 0),
             media_count=len(media_urls),
             media_urls=media_urls,
