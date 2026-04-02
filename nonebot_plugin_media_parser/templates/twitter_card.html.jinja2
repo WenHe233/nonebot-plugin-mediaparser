@@ -42,9 +42,7 @@
                     {% else %}
                     <div class="reply-thread-avatar avatar-placeholder"></div>
                     {% endif %}
-                    {% if not loop.last %}
                     <div class="reply-thread-line"></div>
-                    {% endif %}
                 </div>
                 <div class="reply-node-main">
                     <div class="ro-header">
@@ -54,6 +52,9 @@
                         <span class="ro-date">· {{ reply.date_formatted }}</span>
                         {% endif %}
                     </div>
+                    {% if reply.reply_to_user %}
+                    <div class="reply-target">回复 <span>@{{ reply.reply_to_user }}</span></div>
+                    {% endif %}
                     {% if reply.text %}
                     <div class="ro-text">{{ reply.text | safe }}</div>
                     {% endif %}
@@ -107,106 +108,106 @@
             <div class="user-info">
                 <span class="display-name">{{ author }}</span>
                 <span class="handle">@{{ handle }}</span>
-            </div>
-        </div>
-
-        {% if reply_to_user and not reply_chain %}
-        <div class="reply-context">
-            返信先 <a>@{{ reply_to_user }}</a>
-        </div>
-        {% endif %}
-
-        {% if text %}
-        <div class="tweet-text">{{ text | safe }}</div>
-        {% endif %}
-
-        {% if translated_text %}
-        <div class="translation">
-            <span class="translation-label">🌐 翻译</span>
-            <div class="tweet-text translated">{{ translated_text }}</div>
-        </div>
-        {% endif %}
-
-        {% if preview_image %}
-            {% if media_urls and media_urls|length > 1 %}
-            <div class="media-grid grid-{{ [media_urls|length, 4]|min }}">
-                {% for media in media_urls[:4] %}
-                <img src="{{ media.thumbnail or media.url }}" alt="media">
-                {% endfor %}
-            </div>
-            {% else %}
-            <div class="tweet-media">
-                <img src="{{ preview_image }}" alt="media">
-            </div>
-            {% endif %}
-        {% endif %}
-
-        {% if quote_tweet %}
-        <div class="quoted-tweet">
-            <div class="qt-header">
-                {% if quote_tweet.user_avatar %}
-                <img class="qt-avatar" src="{{ quote_tweet.user_avatar }}" alt="">
-                {% endif %}
-                <span class="qt-name">{{ quote_tweet.user_name }}</span>
-                <span class="qt-handle">@{{ quote_tweet.user_screen_name }}</span>
-                {% if quote_tweet.date %}
-                <span class="qt-date">· {{ quote_tweet.date_formatted }}</span>
+                {% if reply_to_user %}
+                <div class="reply-target">回复 <span>@{{ reply_to_user }}</span></div>
                 {% endif %}
             </div>
-            {% if quote_tweet.text %}
-            <div class="qt-text">{{ quote_tweet.text | safe }}</div>
+        </div>
+
+        <div class="tweet-main">
+            {% if text %}
+            <div class="tweet-text">{{ text | safe }}</div>
             {% endif %}
-            {% if quote_tweet.translated_text %}
+
+            {% if translated_text %}
             <div class="translation">
                 <span class="translation-label">🌐 翻译</span>
-                <div class="qt-text translated">{{ quote_tweet.translated_text }}</div>
+                <div class="tweet-text translated">{{ translated_text }}</div>
             </div>
             {% endif %}
-            {% if quote_tweet.thumbnail %}
-            <div class="qt-media">
-                <img src="{{ quote_tweet.thumbnail }}" alt="quoted media">
-            </div>
-            {% endif %}
-        </div>
-        {% endif %}
 
-        {% if date_formatted %}
-        <div class="tweet-date">{{ date_formatted }}</div>
-        {% endif %}
-
-        <div class="tweet-stats">
-            <div class="tweet-stats-group">
-            {% if replies_count %}
-            <div class="stat-item">
-                <span class="stat-icon replies">{{ stat_icon('replies') }}</span>
-                <span class="stat-value">{{ replies_count }}</span>
-            </div>
-            {% endif %}
-            {% if retweets %}
-            <div class="stat-item">
-                <span class="stat-icon retweets">{{ stat_icon('retweets') }}</span>
-                <span class="stat-value">{{ retweets }}</span>
-            </div>
-            {% endif %}
-            {% if likes %}
-            <div class="stat-item">
-                <span class="stat-icon likes">{{ stat_icon('likes') }}</span>
-                <span class="stat-value">{{ likes }}</span>
-            </div>
-            {% endif %}
-            </div>
-            {% if views %}
-            <div class="tweet-stats-group tweet-stats-group-right">
-                <div class="stat-item">
-                    <span class="stat-icon views">{{ stat_icon('views') }}</span>
-                    <span class="stat-value">{{ views }}</span>
+            {% if preview_image %}
+                {% if media_urls and media_urls|length > 1 %}
+                <div class="media-grid grid-{{ [media_urls|length, 4]|min }}">
+                    {% for media in media_urls[:4] %}
+                    <img src="{{ media.thumbnail or media.url }}" alt="media">
+                    {% endfor %}
                 </div>
+                {% else %}
+                <div class="tweet-media">
+                    <img src="{{ preview_image }}" alt="media">
+                </div>
+                {% endif %}
+            {% endif %}
+
+            {% if quote_tweet %}
+            <div class="quoted-tweet">
+                <div class="qt-header">
+                    {% if quote_tweet.user_avatar %}
+                    <img class="qt-avatar" src="{{ quote_tweet.user_avatar }}" alt="">
+                    {% endif %}
+                    <span class="qt-name">{{ quote_tweet.user_name }}</span>
+                    <span class="qt-handle">@{{ quote_tweet.user_screen_name }}</span>
+                    {% if quote_tweet.date %}
+                    <span class="qt-date">· {{ quote_tweet.date_formatted }}</span>
+                    {% endif %}
+                </div>
+                {% if quote_tweet.text %}
+                <div class="qt-text">{{ quote_tweet.text | safe }}</div>
+                {% endif %}
+                {% if quote_tweet.translated_text %}
+                <div class="translation">
+                    <span class="translation-label">🌐 翻译</span>
+                    <div class="qt-text translated">{{ quote_tweet.translated_text }}</div>
+                </div>
+                {% endif %}
+                {% if quote_tweet.thumbnail %}
+                <div class="qt-media">
+                    <img src="{{ quote_tweet.thumbnail }}" alt="quoted media">
+                </div>
+                {% endif %}
             </div>
             {% endif %}
-        </div>
 
-        <div class="tweet-footer">
-            <span class="tweet-url">🔗 {{ url }}</span>
+            {% endif %}
+            {% if date_formatted %}
+            <div class="tweet-date">{{ date_formatted }}</div>
+            {% endif %}
+
+            <div class="tweet-stats">
+                <div class="tweet-stats-group">
+                {% if replies_count %}
+                <div class="stat-item">
+                    <span class="stat-icon replies">{{ stat_icon('replies') }}</span>
+                    <span class="stat-value">{{ replies_count }}</span>
+                </div>
+                {% endif %}
+                {% if retweets %}
+                <div class="stat-item">
+                    <span class="stat-icon retweets">{{ stat_icon('retweets') }}</span>
+                    <span class="stat-value">{{ retweets }}</span>
+                </div>
+                {% endif %}
+                {% if likes %}
+                <div class="stat-item">
+                    <span class="stat-icon likes">{{ stat_icon('likes') }}</span>
+                    <span class="stat-value">{{ likes }}</span>
+                </div>
+                {% endif %}
+                </div>
+                {% if views %}
+                <div class="tweet-stats-group tweet-stats-group-right">
+                    <div class="stat-item">
+                        <span class="stat-icon views">{{ stat_icon('views') }}</span>
+                        <span class="stat-value">{{ views }}</span>
+                    </div>
+                </div>
+                {% endif %}
+            </div>
+
+            <div class="tweet-footer">
+                <span class="tweet-url">🔗 {{ url }}</span>
+            </div>
         </div>
     </div>
 </body>

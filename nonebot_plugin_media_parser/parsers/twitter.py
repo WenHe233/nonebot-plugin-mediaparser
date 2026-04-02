@@ -62,6 +62,7 @@ class TwitterParser(BaseParser):
             "user_name": data.get("user_name", "Unknown"),
             "user_screen_name": data.get("user_screen_name", ""),
             "user_avatar": data.get("user_profile_image_url"),
+            "reply_to_user": data.get("replyingTo"),
             "date": data.get("date", ""),
             "likes": data.get("likes", 0),
             "retweets": data.get("retweets", 0),
