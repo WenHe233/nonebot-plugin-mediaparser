@@ -171,11 +171,16 @@ class RelayService:
                 continue
 
             for message in messages:
+                to_send = (
+                    self._uniquify_message(message)
+                    if self.config.media_parser_relay_unique_image
+                    else self._clone_message(message)
+                )
                 try:
                     await bot.call_api(
                         "send_group_msg",
                         group_id=group_id,
-                        message=self._clone_message(message),
+                        message=to_send,
                     )
                 except Exception as e:
                     logger.error(
@@ -195,19 +200,41 @@ class RelayService:
                 except Exception as e:
                     logger.error(f"[Relay] 转发到私聊失败: user_id={user_id}, err={e}")
 
+    def _uniquify_message(self, message: Message) -> Message:
+        """为每个群创建唯一哈希的消息副本：对 base64 图片注入新随机字节"""
+        out = Message()
+        for segment in message:
+            if segment.type == "image":
+                file_val = segment.data.get("file", "")
+                if isinstance(file_val, str) and file_val.startswith("base64://"):
+                    img_bytes = base64.b64decode(file_val[9:])
+                    modified = MediaProcessor.modify_hash_for_image(img_bytes)
+                    out.append(MessageSegment(
+                        type="image",
+                        data={**segment.data, "file": f"base64://{base64.b64encode(modified).decode()}"},
+                    ))
+                    continue
+            out.append(MessageSegment(type=segment.type, data=dict(segment.data)))
+        return out
+
     async def _send_group_forward(
         self, bot: Bot, group_id: int, messages: list[Message], nickname: str, timeout: int
     ) -> None:
         forward_nodes = []
         bot_id = int(bot.self_id)
         for message in messages:
+            content = (
+                self._uniquify_message(message)
+                if self.config.media_parser_relay_unique_image
+                else self._clone_message(message)
+            )
             forward_nodes.append(
                 {
                     "type": "node",
                     "data": {
                         "name": nickname,
                         "uin": str(bot_id),
-                        "content": self._clone_message(message),
+                        "content": content,
                     },
                 }
             )

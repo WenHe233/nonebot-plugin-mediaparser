@@ -47,6 +47,8 @@ class MediaParserConfig(BaseModel):
     media_parser_relay_source_user_id: Set[int] = set()
     media_parser_relay_target_group_ids: Set[int] = set()
     media_parser_relay_target_private_ids: Set[int] = set()
+    # 转发多群时对图片注入不同随机字节，使各群哈希各异（缓解相同图片被去重的风控问题）
+    media_parser_relay_unique_image: bool = False
 
     # ========== 网络设置 ==========
     # 请求超时时间（秒）
