@@ -6,7 +6,8 @@
 }
 
 body {
-    font-family: "Noto Sans", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR",
+    font-family: "Source Han Sans SC",
+        "Noto Sans", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR",
         "Noto Sans Bengali", "Noto Sans Lao", "Noto Sans Thai",
         "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji",
         "Microsoft YaHei", "PingFang SC", sans-serif;

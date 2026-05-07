@@ -8,12 +8,29 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from nonebot import require
+import httpx
+from nonebot import logger, require
 
 from ..models.media import MediaInfo
 
 require("nonebot_plugin_htmlrender")
 from nonebot_plugin_htmlrender import template_to_pic  # noqa: E402
+
+# 补充字体：覆盖系统字体缺失的 Unicode 区块，从 jsDelivr 按需下载
+_SUPPLEMENT_FONTS: dict[str, str] = {
+    "SourceHanSansSC-Regular.woff2": (
+        "https://cdn.jsdelivr.net/gh/adobe-fonts/source-han-sans@2.004R"
+        "/Variable/WOFF2/OTF/Subset/SourceHanSansCN-VF.otf.woff2"
+    ),
+    "NotoSansBengali-Regular.woff2": (
+        "https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-bengali@5"
+        "/files/noto-sans-bengali-bengali-400-normal.woff2"
+    ),
+    "NotoSansLao-Regular.woff2": (
+        "https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-lao@5"
+        "/files/noto-sans-lao-lao-400-normal.woff2"
+    ),
+}
 
 
 class CardGenerator:
@@ -37,9 +54,35 @@ class CardGenerator:
         "jm": "JM",
     }
 
+    _fonts_ready: bool = False  # 类级标志，只需成功下载一次
+
     def __init__(self):
         # 模板目录
         self.template_path = Path(__file__).parent.parent / "templates"
+
+    async def _ensure_fonts(self) -> None:
+        """确保补充字体文件存在，缺失时自动从 jsDelivr 下载（一次性）"""
+        if CardGenerator._fonts_ready:
+            return
+        font_dir = self.template_path / "fonts"
+        font_dir.mkdir(parents=True, exist_ok=True)
+        missing = {
+            name: url
+            for name, url in _SUPPLEMENT_FONTS.items()
+            if not (font_dir / name).exists()
+        }
+        if missing:
+            logger.info(f"[CardGenerator] 下载缺失字体: {list(missing)}")
+            async with httpx.AsyncClient(timeout=60) as client:
+                for name, url in missing.items():
+                    try:
+                        resp = await client.get(url, follow_redirects=True)
+                        resp.raise_for_status()
+                        (font_dir / name).write_bytes(resp.content)
+                        logger.info(f"[CardGenerator] 字体下载完成: {name}")
+                    except Exception as e:
+                        logger.warning(f"[CardGenerator] 字体下载失败 {name}: {e}")
+        CardGenerator._fonts_ready = True
 
     async def generate(
         self, media_info: MediaInfo, preview_image_url: str | None = None
@@ -54,6 +97,7 @@ class CardGenerator:
         返回:
             卡片图片的 bytes (PNG)
         """
+        await self._ensure_fonts()
         # 推特平台使用专用模板
         if media_info.platform == "twitter":
             return await self._generate_twitter(media_info, preview_image_url)
@@ -100,7 +144,7 @@ class CardGenerator:
                 "viewport": {"width": 480, "height": 10},
                 "base_url": f"file://{self.template_path}",
             },
-            wait=5,
+            wait=3,
         )
         return pic
 
@@ -142,7 +186,7 @@ class CardGenerator:
                 "viewport": {"width": 500, "height": 10},
                 "base_url": f"file://{self.template_path}",
             },
-            wait=5,
+            wait=3,
         )
         return pic
 
@@ -198,7 +242,7 @@ class CardGenerator:
                 "viewport": {"width": 480, "height": 10},
                 "base_url": f"file://{self.template_path}",
             },
-            wait=5,
+            wait=3,
         )
         return pic
 
