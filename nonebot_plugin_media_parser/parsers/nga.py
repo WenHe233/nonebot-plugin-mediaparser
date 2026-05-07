@@ -214,8 +214,7 @@ class NgaParser(BaseParser):
         # 5. [quote=xxx] 或 [quote] → blockquote（截断超长内容）
         def _quote_repl(m: re.Match) -> str:
             inner = m.group(1).strip()
-            preview = inner[:80] + ("…" if len(inner) > 80 else "")
-            return f'<blockquote class="nga-quote">{preview}</blockquote>'
+            return f'<blockquote class="nga-quote">{inner}</blockquote>'
         text = re.sub(
             r"\[quote(?:=[^\]]+)?\](.*?)\[/quote\]",
             _quote_repl,
