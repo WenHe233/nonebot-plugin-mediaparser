@@ -366,11 +366,11 @@ async def dispatch_messages(
                 timeout=120,
                 retry_times=config.media_parser_forward_retry_times,
             )
-            return
         except asyncio.TimeoutError:
             logger.warning("[MediaParser] 合并转发消息发送超时，可能是媒体文件过大")
         except Exception as e:
             logger.warning(f"[MediaParser] 合并转发消息发送失败: {e}")
+        return
 
     for index, msg in enumerate(messages_to_send, start=1):
         try:

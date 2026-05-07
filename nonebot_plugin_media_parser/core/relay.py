@@ -153,11 +153,11 @@ class RelayService:
                         timeout=120,
                         retry_times=self.config.media_parser_forward_retry_times,
                     )
-                    continue
                 except asyncio.TimeoutError:
                     logger.warning(f"[Relay] 群合并转发超时: group_id={group_id}")
                 except Exception as e:
                     logger.warning(f"[Relay] 群合并转发失败: group_id={group_id}, err={e}")
+                continue
 
             for message in messages:
                 try:

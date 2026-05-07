@@ -71,6 +71,28 @@
                         <img src="{{ reply.thumbnail }}" alt="reply media">
                     </div>
                     {% endif %}
+                    {% if reply.quote_tweet %}
+                    <div class="quoted-tweet">
+                        <div class="qt-header">
+                            {% if reply.quote_tweet.user_avatar %}
+                            <img class="qt-avatar" src="{{ reply.quote_tweet.user_avatar }}" alt="">
+                            {% endif %}
+                            <span class="qt-name">{{ reply.quote_tweet.user_name }}</span>
+                            <span class="qt-handle">@{{ reply.quote_tweet.user_screen_name }}</span>
+                            {% if reply.quote_tweet.date_formatted %}
+                            <span class="qt-date">· {{ reply.quote_tweet.date_formatted }}</span>
+                            {% endif %}
+                        </div>
+                        {% if reply.quote_tweet.text %}
+                        <div class="qt-text">{{ reply.quote_tweet.text | safe }}</div>
+                        {% endif %}
+                        {% if reply.quote_tweet.thumbnail %}
+                        <div class="qt-media">
+                            <img src="{{ reply.quote_tweet.thumbnail }}" alt="quoted media">
+                        </div>
+                        {% endif %}
+                    </div>
+                    {% endif %}
                     <div class="ro-stats">
                         {% if reply.replies_formatted %}
                         <div class="stat-item">
