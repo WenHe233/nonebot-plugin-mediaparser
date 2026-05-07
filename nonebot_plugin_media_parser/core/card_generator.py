@@ -60,11 +60,23 @@ class CardGenerator:
         # 模板目录
         self.template_path = Path(__file__).parent.parent / "templates"
 
+    # CSS font-family 名称 → 字体文件名的映射
+    _FONT_CSS_FAMILIES: dict[str, str] = {
+        "Source Han Sans SC": "SourceHanSansSC-Regular.woff2",
+        "Noto Sans Bengali": "NotoSansBengali-Regular.woff2",
+        "Noto Sans Lao": "NotoSansLao-Regular.woff2",
+    }
+
+    @staticmethod
+    def _get_font_dir() -> Path:
+        """返回字体目录（data/fonts/，适合 Docker 持久化挂载）"""
+        return Path.cwd() / "data" / "fonts"
+
     async def _ensure_fonts(self) -> None:
         """确保补充字体文件存在，缺失时自动从 jsDelivr 下载（一次性）"""
         if CardGenerator._fonts_ready:
             return
-        font_dir = self.template_path / "fonts"
+        font_dir = self._get_font_dir()
         font_dir.mkdir(parents=True, exist_ok=True)
         missing = {
             name: url
@@ -83,6 +95,22 @@ class CardGenerator:
                     except Exception as e:
                         logger.warning(f"[CardGenerator] 字体下载失败 {name}: {e}")
         CardGenerator._fonts_ready = True
+
+    def _build_fonts_css(self) -> str:
+        """生成 @font-face CSS，使用 data/fonts/ 下文件的绝对路径"""
+        font_dir = self._get_font_dir()
+        parts = []
+        for family, filename in self._FONT_CSS_FAMILIES.items():
+            font_file = font_dir / filename
+            if not font_file.exists():
+                continue
+            weight = "100 900" if "SourceHan" in filename else "normal"
+            parts.append(
+                f'@font-face{{font-family:"{family}";'
+                f"src:url('{font_file.as_uri()}') format('woff2');"
+                f"font-weight:{weight};font-style:normal;font-display:swap;}}"
+            )
+        return "\n".join(parts)
 
     async def generate(
         self, media_info: MediaInfo, preview_image_url: str | None = None
@@ -134,6 +162,7 @@ class CardGenerator:
             # 翻译字段
             "translated_title": media_info.translated_title,
             "translated_description": media_info.translated_description,
+            "fonts_css": self._build_fonts_css(),
         }
 
         pic = await template_to_pic(
@@ -176,6 +205,7 @@ class CardGenerator:
             "reply_chain": reply_chain,
             "reply_to_user": media_info.reply_to_user,
             "translated_text": media_info.translated_description,
+            "fonts_css": self._build_fonts_css(),
         }
 
         pic = await template_to_pic(
@@ -232,6 +262,7 @@ class CardGenerator:
             # 翻译字段
             "translated_title": media_info.translated_title,
             "translated_text": media_info.translated_description,
+            "fonts_css": self._build_fonts_css(),
         }
 
         pic = await template_to_pic(

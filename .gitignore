@@ -76,5 +76,4 @@ Media Parser Plugin Dev.md
 temp/
 preview/
 
-# Fonts (auto-downloaded at runtime)
-nonebot_plugin_media_parser/templates/fonts/
+# Fonts (auto-downloaded to data/fonts/ at runtime)
