@@ -324,6 +324,34 @@ class NgaParser(BaseParser):
         text = re.sub(r"(<br>\s*){3,}", "<br><br>", text)
         return text.strip()
 
+    @staticmethod
+    def _truncate_and_close(text: str, error_pos: int) -> str:
+        """截断损坏的 JSON 并补全闭合括号，用于从服务端截断响应中恢复"""
+        truncated = text[:error_pos].rstrip().rstrip(",").rstrip()
+        # 用栈跟踪未闭合的括号（感知字符串内容，避免误计）
+        stack: list[str] = []
+        in_string = False
+        escape_next = False
+        for ch in truncated:
+            if escape_next:
+                escape_next = False
+                continue
+            if ch == "\\" and in_string:
+                escape_next = True
+                continue
+            if ch == '"':
+                in_string = not in_string
+                continue
+            if in_string:
+                continue
+            if ch == "{":
+                stack.append("}")
+            elif ch == "[":
+                stack.append("]")
+            elif ch in ("}", "]") and stack:
+                stack.pop()
+        return truncated + "".join(reversed(stack))
+
     def _parse_response(self, text: str) -> dict:
         """解析 NGA API 响应（JS 格式 → dict）"""
         text = text.strip().lstrip("﻿")
@@ -345,10 +373,13 @@ class NgaParser(BaseParser):
             start = max(0, e.pos - 100)
             end = min(len(text), e.pos + 100)
             logger.warning(
-                f"[NgaParser] JSON 解析失败: {e}  "
+                f"[NgaParser] JSON 解析失败，尝试截断恢复 (pos={e.pos}): {e.msg}  "
                 f"附近内容: ...{text[start:end]}..."
             )
-            raise
+        try:
+            return json.loads(self._truncate_and_close(text, e.pos), strict=False)
+        except json.JSONDecodeError:
+            raise e
 
     def _extract_images(self, post: dict) -> list[dict]:
         """从帖子中提取图片附件"""
@@ -386,25 +417,16 @@ class NgaParser(BaseParser):
         else:
             logger.warning("[NgaParser] 未配置 NGA Cookies，API 访问可能被拒绝（403）")
 
-        url = f"{self.API_BASE}/read.php?tid={resource_id}&lite=js&v2&page=1&ppp=1"
-        data = None
-        for attempt in range(2):
-            try:
-                async with httpx.AsyncClient(
-                    timeout=timeout,
-                    headers=headers,
-                    follow_redirects=True,
-                ) as client:
-                    response = await client.get(url)
-                    response.raise_for_status()
-                    raw_text = response.content.decode("gbk", errors="replace")
-                    data = self._parse_response(raw_text)
-                break
-            except (json.JSONDecodeError, ValueError) as e:
-                if attempt == 0:
-                    logger.warning(f"[NgaParser] 解析失败，重试中 (tid={resource_id}): {e}")
-                    continue
-                raise
+        url = f"{self.API_BASE}/read.php?tid={resource_id}&lite=js&v2"
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            headers=headers,
+            follow_redirects=True,
+        ) as client:
+            response = await client.get(url)
+            response.raise_for_status()
+            raw_text = response.content.decode("gbk", errors="replace")
+            data = self._parse_response(raw_text)
 
         inner = data.get("data", {})
 
