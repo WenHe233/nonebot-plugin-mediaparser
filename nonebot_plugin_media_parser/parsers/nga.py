@@ -380,7 +380,12 @@ class NgaParser(BaseParser):
             original_error = e
 
         try:
-            return json.loads(self._truncate_and_close(text, error_pos), strict=False)
+            result = json.loads(self._truncate_and_close(text, error_pos), strict=False)
+            logger.warning(
+                f"[NgaParser] 截断恢复成功，data 层 keys: "
+                f"{list(result.get('data', {}).keys())}"
+            )
+            return result
         except json.JSONDecodeError:
             raise original_error
 
