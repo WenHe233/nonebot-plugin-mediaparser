@@ -100,7 +100,7 @@ class CardGenerator:
                 "viewport": {"width": 480, "height": 10},
                 "base_url": f"file://{self.template_path}",
             },
-            wait=2,
+            wait=5,
         )
         return pic
 
@@ -142,7 +142,7 @@ class CardGenerator:
                 "viewport": {"width": 500, "height": 10},
                 "base_url": f"file://{self.template_path}",
             },
-            wait=2,
+            wait=5,
         )
         return pic
 
@@ -198,7 +198,7 @@ class CardGenerator:
                 "viewport": {"width": 480, "height": 10},
                 "base_url": f"file://{self.template_path}",
             },
-            wait=2,
+            wait=5,
         )
         return pic
 
