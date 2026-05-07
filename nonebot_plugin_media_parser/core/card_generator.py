@@ -117,13 +117,13 @@ class CardGenerator:
             "user_avatar": media_info.user_avatar,
             "text": self._highlight_text(media_info.description),
             "date_formatted": self._format_date(media_info.date),
-            "likes": self._format_number(media_info.likes) if media_info.likes else "",
-            "views": self._format_number(media_info.views) if media_info.views else "",
+            "likes": self._format_number(media_info.likes) if media_info.likes is not None else "",
+            "views": self._format_number(media_info.views) if media_info.views is not None else "",
             "retweets": self._format_number(media_info.retweets)
-            if media_info.retweets
+            if media_info.retweets is not None
             else "",
             "replies_count": self._format_number(media_info.replies_count)
-            if media_info.replies_count
+            if media_info.replies_count is not None
             else "",
             "url": media_info.url,
             "preview_image": preview_image_url,

@@ -138,7 +138,8 @@
             </div>
         </div>
 
-        <div class="tweet-main{% if reply_chain %} thread-aligned{% endif %}">
+        <div class="tweet-main">
+            <div class="tweet-body{% if reply_chain %} thread-aligned{% endif %}">
             {% if text %}
             <div class="tweet-text">{{ text | safe }}</div>
             {% endif %}
@@ -192,6 +193,7 @@
                 {% endif %}
             </div>
             {% endif %}
+            </div>
             {% if date_formatted %}
             <div class="tweet-date">{{ date_formatted }}</div>
             {% endif %}
