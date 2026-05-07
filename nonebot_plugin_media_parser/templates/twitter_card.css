@@ -7,7 +7,10 @@
 }
 
 body {
-    font-family: "Segoe UI", "Noto Sans SC", "Microsoft YaHei", "PingFang SC", -apple-system, sans-serif;
+    font-family: "Segoe UI", "Noto Sans", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR",
+        "Noto Sans Bengali", "Noto Sans Lao", "Noto Sans Thai",
+        "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji",
+        "Microsoft YaHei", "PingFang SC", -apple-system, sans-serif;
     background: transparent;
 }
 
