@@ -198,7 +198,9 @@ class NgaParser(BaseParser):
         text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
         text = re.sub(r"<[^>]+>", "", text)
 
-        # 2. HTML 数字字符引用 → 实际 Unicode（&#129300; 类 emoji）
+        # 2. HTML 数字字符引用 → 实际 Unicode（&#129300; / &amp;#129300; 类 emoji）
+        # NGA API 有时将 & 转义为 &amp;，先还原再统一转换
+        text = re.sub(r"&amp;(#(?:\d+|x[0-9a-fA-F]+);)", r"&\1", text)
         text = re.sub(r"&#(\d+);", lambda m: chr(int(m.group(1))), text)
         text = re.sub(r"&#x([0-9a-fA-F]+);", lambda m: chr(int(m.group(1), 16)), text)
 
