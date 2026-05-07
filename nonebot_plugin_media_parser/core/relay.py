@@ -92,7 +92,10 @@ class RelayService:
                     except Exception as e:
                         logger.error(f"[Relay] 转发到群失败: group_id={group_id}, err={e}")
             except Exception as e:
-                logger.warning(f"[Relay] 来源记录群合并转发失败: group_id={group_id}, err={e}")
+                logger.warning(
+                    f"[Relay] 来源记录群合并转发失败: group_id={group_id}, "
+                    f"err={type(e).__name__}: {e}"
+                )
                 for message in relay_messages:
                     try:
                         await bot.call_api(
@@ -101,7 +104,11 @@ class RelayService:
                             message=self._clone_message(message),
                         )
                     except Exception as send_error:
-                        logger.error(f"[Relay] 转发到群失败: group_id={group_id}, err={send_error}")
+                        logger.error(
+                            f"[Relay] 转发到群失败: group_id={group_id}, "
+                            f"err={type(send_error).__name__}: {send_error}"
+                        )
+            await asyncio.sleep(1)
 
         for user_id in sorted(self.config.media_parser_relay_target_private_ids):
             try:
@@ -156,7 +163,11 @@ class RelayService:
                 except asyncio.TimeoutError:
                     logger.warning(f"[Relay] 群合并转发超时: group_id={group_id}")
                 except Exception as e:
-                    logger.warning(f"[Relay] 群合并转发失败: group_id={group_id}, err={e}")
+                    logger.warning(
+                        f"[Relay] 群合并转发失败: group_id={group_id}, "
+                        f"err={type(e).__name__}: {e}"
+                    )
+                await asyncio.sleep(1)
                 continue
 
             for message in messages:
@@ -167,7 +178,11 @@ class RelayService:
                         message=self._clone_message(message),
                     )
                 except Exception as e:
-                    logger.error(f"[Relay] 转发到群失败: group_id={group_id}, err={e}")
+                    logger.error(
+                        f"[Relay] 转发到群失败: group_id={group_id}, "
+                        f"err={type(e).__name__}: {e}"
+                    )
+            await asyncio.sleep(1)
 
         for user_id in sorted(self.config.media_parser_relay_target_private_ids):
             for message in messages:
