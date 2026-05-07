@@ -384,7 +384,7 @@ class NgaParser(BaseParser):
         else:
             logger.warning("[NgaParser] 未配置 NGA Cookies，API 访问可能被拒绝（403）")
 
-        url = f"{self.API_BASE}/read.php?tid={resource_id}&lite=js&v2"
+        url = f"{self.API_BASE}/read.php?tid={resource_id}&lite=js&v2&page=1&ppp=1"
         data = None
         for attempt in range(2):
             try:
