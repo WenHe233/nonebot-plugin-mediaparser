@@ -163,3 +163,87 @@ body {
 .hl-link, .hl-tag, .hl-mention {
     color: #8fbc8f;
 }
+
+/* NGA 表情（行内小图标） */
+.nga-smiley {
+    width: 22px;
+    height: 22px;
+    vertical-align: middle;
+    display: inline;
+    margin: 0 1px;
+}
+
+/* 引用块 */
+.nga-quote {
+    border-left: 3px solid #6b8e23;
+    padding: 5px 10px;
+    margin: 6px 0;
+    color: #888;
+    font-size: 13px;
+    background: rgba(107, 142, 35, 0.06);
+    border-radius: 0 4px 4px 0;
+}
+
+/* 代码块 */
+.nga-code {
+    background: #111;
+    border: 1px solid #333;
+    border-radius: 4px;
+    padding: 8px 12px;
+    font-family: "Consolas", "Courier New", monospace;
+    font-size: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    display: block;
+    margin: 8px 0;
+    color: #ccc;
+}
+
+/* 列表 */
+.nga-list {
+    padding-left: 20px;
+    margin: 6px 0;
+}
+.nga-list li {
+    margin-bottom: 3px;
+}
+
+/* 链接 */
+.nga-link {
+    color: #8fbc8f;
+    text-decoration: underline;
+}
+
+/* 折叠块 */
+.nga-collapse {
+    border: 1px solid #333;
+    border-radius: 4px;
+    margin: 6px 0;
+    overflow: hidden;
+}
+.nga-collapse-title {
+    background: #2a2a2a;
+    padding: 5px 10px;
+    font-size: 13px;
+    color: #8fbc8f;
+    font-weight: 600;
+}
+.nga-collapse-body {
+    padding: 8px 10px;
+    font-size: 13px;
+    color: #bbb;
+}
+
+/* 表格 */
+.nga-table {
+    border-collapse: collapse;
+    margin: 8px 0;
+    width: 100%;
+    font-size: 13px;
+}
+.nga-table td,
+.nga-table th {
+    border: 1px solid #333;
+    padding: 5px 8px;
+    color: #bbb;
+}

@@ -22,6 +22,7 @@ class NgaParser(BaseParser):
     platform = "nga"
     API_BASE = "https://ngabbs.com"
     ATTACH_BASE = "https://img.nga.178.com/attachments"
+    SMILE_BASE = "https://img4.nga.178.com/ngabbs/post/smile/"
 
     # 完整浏览器请求头（NGA 对请求头校验严格）
     HEADERS = {
@@ -36,37 +37,114 @@ class NgaParser(BaseParser):
         "Sec-Fetch-Site": "same-origin",
     }
 
-    # BBCode 标签清理正则（不含 [img]，[img] 单独处理）
-    _BBCODE_PATTERNS = [
-        # [quote]...[/quote] → 移除
-        (re.compile(r"\[quote\].*?\[/quote\]", re.IGNORECASE | re.DOTALL), ""),
-        # [b]text[/b] → text
-        (re.compile(r"\[b\](.*?)\[/b\]", re.IGNORECASE), r"\1"),
-        # [i]text[/i] → text
-        (re.compile(r"\[i\](.*?)\[/i\]", re.IGNORECASE), r"\1"),
-        # [u]text[/u] → text
-        (re.compile(r"\[u\](.*?)\[/u\]", re.IGNORECASE), r"\1"),
-        # [size=N]text[/size] → text
-        (re.compile(r"\[size=.*?\](.*?)\[/size\]", re.IGNORECASE | re.DOTALL), r"\1"),
-        # [color=...]text[/color] → text
-        (re.compile(r"\[color=.*?\](.*?)\[/color\]", re.IGNORECASE | re.DOTALL), r"\1"),
-        # [url=...]text[/url] → text
-        (re.compile(r"\[url=.*?\](.*?)\[/url\]", re.IGNORECASE), r"\1"),
-        # [url]link[/url] → link
-        (re.compile(r"\[url\](.*?)\[/url\]", re.IGNORECASE), r"\1"),
-        # [s]text[/s] → text
-        (re.compile(r"\[s\](.*?)\[/s\]", re.IGNORECASE), r"\1"),
-        # [tid=N]text[/tid] → text
-        (re.compile(r"\[tid=\d+\](.*?)\[/tid\]", re.IGNORECASE), r"\1"),
-        # [pid=N]text[/pid] → text
-        (re.compile(r"\[pid=.*?\](.*?)\[/pid\]", re.IGNORECASE), r"\1"),
-        # [collapse=...]...[/collapse] → 保留内容
-        (re.compile(r"\[collapse=.*?\](.*?)\[/collapse\]", re.IGNORECASE | re.DOTALL), r"\1"),
-        # [align=...]...[/align] → 保留内容
-        (re.compile(r"\[align=.*?\](.*?)\[/align\]", re.IGNORECASE | re.DOTALL), r"\1"),
-        # 其他未知标签 → 移除
-        (re.compile(r"\[/?\w+(?:=.*?)?\]"), ""),
-    ]
+    # NGA 表情映射表（来源：js_bbscode_core.js GBK 解码）
+    # BBCode: [s:series:name]  →  URL: SMILE_BASE + filename
+    _NGA_SMILES: dict[str, dict[str, str]] = {
+        "ac": {
+            "blink": "ac0.png", "goodjob": "ac1.png", "上": "ac2.png",
+            "中枪": "ac3.png", "偷笑": "ac4.png", "冷": "ac5.png",
+            "凌乱": "ac6.png", "反对": "ac7.png", "吓": "ac8.png",
+            "吻": "ac9.png", "呆": "ac10.png", "咦": "ac11.png",
+            "哦": "ac12.png", "哭": "ac13.png", "哭1": "ac14.png",
+            "哭笑": "ac15.png", "哼": "ac16.png", "喘": "ac17.png",
+            "喷": "ac18.png", "嘲笑": "ac19.png", "嘲笑1": "ac20.png",
+            "囧": "ac21.png", "委屈": "ac22.png", "心": "ac23.png",
+            "忧伤": "ac24.png", "怒": "ac25.png", "怕": "ac26.png",
+            "惊": "ac27.png", "愁": "ac28.png", "抓狂": "ac29.png",
+            "抠鼻": "ac30.png", "擦汗": "ac31.png", "无语": "ac32.png",
+            "晕": "ac33.png", "汗": "ac34.png", "瞎": "ac35.png",
+            "羞": "ac36.png", "羡慕": "ac37.png", "花痴": "ac38.png",
+            "茶": "ac39.png", "衰": "ac40.png", "计划通": "ac41.png",
+            "赞同": "ac42.png", "闪光": "ac43.png", "黑枪": "ac44.png",
+        },
+        "a2": {
+            "goodjob": "a2_02.png", "偷笑": "a2_03.png", "怒": "a2_04.png",
+            "诶嘿": "a2_05.png", "笑": "a2_07.png", "那个…": "a2_08.png",
+            "哦嗬嗬嗬": "a2_09.png", "舔": "a2_10.png", "有何贵干": "a2_11.png",
+            "病娇": "a2_12.png", "lucky": "a2_13.png", "鬼脸": "a2_14.png",
+            "大哭": "a2_15.png", "冷": "a2_16.png", "哭": "a2_17.png",
+            "妮可妮可妮": "a2_18.png", "惊": "a2_19.png", "poi": "a2_20.png",
+            "恨": "a2_21.png", "囧2": "a2_22.png", "中枪": "a2_23.png",
+            "囧": "a2_24.png", "你看看你": "a2_25.png", "yes": "a2_26.png",
+            "doge": "a2_27.png", "自戳双目": "a2_28.png", "偷吃": "a2_30.png",
+            "冷笑": "a2_31.png", "壁咚": "a2_32.png", "不活了": "a2_33.png",
+            "不明觉厉": "a2_36.png", "jojo立": "a2_37.png", "jojo立2": "a2_38.png",
+            "jojo立3": "a2_39.png", "jojo立5": "a2_40.png", "jojo立4": "a2_41.png",
+            "威吓": "a2_42.png", "你已经死了": "a2_45.png", "异议": "a2_47.png",
+            "认真": "a2_48.png", "你这种人…": "a2_49.png", "是在下输了": "a2_51.png",
+            "抢镜头": "a2_52.png", "你为猴这么": "a2_53.png",
+            "干杯": "a2_54.png", "干杯2": "a2_55.png",
+        },
+        "ng": {
+            "呲牙笑": "ng_1.png", "奸笑": "ng_2.png", "问号": "ng_3.png",
+            "茶": "ng_4.png", "笑指": "ng_5.png", "燃尽": "ng_6.png",
+            "晕": "ng_7.png", "扇笑": "ng_8.png", "寄": "ng_9.png",
+            "别急": "ng_10.png", "doge": "ng_11.png", "丧": "ng_12.png",
+            "汗": "ng_13.png", "叹气": "ng_15.png", "吃饼": "ng_16.png",
+            "吃瓜": "ng_17.png", "吐舌": "ng_18.png", "哭": "ng_19.png",
+            "喘": "ng_20.png", "心": "ng_21.png", "喷": "ng_22.png",
+            "困": "ng_24.png", "大哭": "ng_25.png", "大惊": "ng_26.png",
+            "害怕": "ng_27.png", "惊": "ng_28.png", "暴怒": "ng_30.png",
+            "气愤": "ng_31.png", "热": "ng_32.png", "瓜不熟": "ng_33.png",
+            "瞎": "ng_34.png", "色": "ng_35.png", "斜眼": "ng_37.png",
+            "问号大": "ng_38.png",
+        },
+        "pst": {
+            "举手": "pt00.png", "亲": "pt01.png", "偷笑": "pt02.png",
+            "偷笑2": "pt03.png", "偷笑3": "pt04.png", "傻眼": "pt05.png",
+            "傻眼2": "pt06.png", "兔子": "pt07.png", "发光": "pt08.png",
+            "呆": "pt09.png", "呆2": "pt10.png", "呆3": "pt11.png",
+            "呕": "pt12.png", "呵欠": "pt13.png", "哭": "pt14.png",
+            "哭2": "pt15.png", "哭3": "pt16.png", "嘲笑": "pt17.png",
+            "基": "pt18.png", "宅": "pt19.png", "安慰": "pt20.png",
+            "幸福": "pt21.png", "开心": "pt22.png", "开心2": "pt23.png",
+            "开心3": "pt24.png", "怀疑": "pt25.png", "怒": "pt26.png",
+            "怒2": "pt27.png", "怨": "pt28.png", "惊吓": "pt29.png",
+            "惊吓2": "pt30.png", "惊呆": "pt31.png", "惊呆2": "pt32.png",
+            "惊呆3": "pt33.png", "惨": "pt34.png", "斜眼": "pt35.png",
+            "晕": "pt36.png", "汗": "pt37.png", "泪": "pt38.png",
+            "泪2": "pt39.png", "泪3": "pt40.png", "泪4": "pt41.png",
+            "满足": "pt42.png", "满足2": "pt43.png", "火星": "pt44.png",
+            "牙疼": "pt45.png", "电击": "pt46.png", "看戏": "pt47.png",
+            "眼袋": "pt48.png", "眼镜": "pt49.png", "笑而不语": "pt50.png",
+            "紧张": "pt51.png", "美味": "pt52.png", "背": "pt53.png",
+            "脸红": "pt54.png", "脸红2": "pt55.png", "腐": "pt56.png",
+            "星星眼": "pt57.png", "谢": "pt58.png", "醉": "pt59.png",
+            "闷": "pt60.png", "闷2": "pt61.png", "音乐": "pt62.png",
+            "黑脸": "pt63.png", "鼻血": "pt64.png",
+        },
+        "dt": {
+            "ROLL": "dt01.png", "上": "dt02.png", "傲娇": "dt03.png",
+            "叉出去": "dt04.png", "发光": "dt05.png", "呵欠": "dt06.png",
+            "哭": "dt07.png", "啃古头": "dt08.png", "嘲笑": "dt09.png",
+            "心": "dt10.png", "怒": "dt11.png", "怒2": "dt12.png",
+            "怨": "dt13.png", "惊": "dt14.png", "惊2": "dt15.png",
+            "无语": "dt16.png", "星星眼": "dt17.png", "星星眼2": "dt18.png",
+            "晕": "dt19.png", "注意": "dt20.png", "注意2": "dt21.png",
+            "泪": "dt22.png", "泪2": "dt23.png", "烧": "dt24.png",
+            "笑": "dt25.png", "笑2": "dt26.png", "笑3": "dt27.png",
+            "脸红": "dt28.png", "药": "dt29.png", "衰": "dt30.png",
+            "鄙视": "dt31.png", "闲": "dt32.png", "黑脸": "dt33.png",
+        },
+        "pg": {
+            "战斗力": "pg01.png", "哈啤": "pg02.png", "满分": "pg03.png",
+            "衰": "pg04.png", "拒绝": "pg05.png", "心": "pg06.png",
+            "严肃": "pg07.png", "吃瓜": "pg08.png", "嘣": "pg09.png",
+            "嘣2": "pg10.png", "冻": "pg11.png", "谢": "pg12.png",
+            "哭": "pg13.png", "响指": "pg14.png", "转身": "pg15.png",
+        },
+    }
+
+    # 数字表情 [s:N]（老式）
+    _NGA_SMILES_0: dict[int, str] = {
+        1: "smile.gif", 2: "mrgreen.gif", 3: "question.gif", 4: "wink.gif",
+        5: "redface.gif", 6: "sad.gif", 7: "cool.gif", 8: "crazy.gif",
+        24: "04.gif", 25: "05.gif", 26: "06.gif", 27: "07.gif",
+        28: "08.gif", 29: "09.gif", 30: "10.gif", 32: "12.gif",
+        33: "13.gif", 34: "14.gif", 35: "15.gif", 36: "16.gif",
+        37: "17.gif", 38: "18.gif", 39: "19.gif", 40: "20.gif",
+        41: "21.gif", 42: "22.gif", 43: "23.gif",
+    }
 
     # [img] 标签正则
     _IMG_PATTERN = re.compile(r"\[img\](.*?)\[/img\]", re.IGNORECASE)
@@ -81,47 +159,178 @@ class NgaParser(BaseParser):
         else:
             return f"{self.ATTACH_BASE}/{src}"
 
+    @classmethod
+    def _smiley_repl(cls, match: re.Match) -> str:
+        """将 [s:series:name] 或 [s:N] 转为 NGA CDN 表情图片 <img>"""
+        inner = match.group(1)
+        if inner.isdigit():
+            filename = cls._NGA_SMILES_0.get(int(inner))
+        else:
+            parts = inner.split(":", 1)
+            if len(parts) == 2:
+                filename = cls._NGA_SMILES.get(parts[0], {}).get(parts[1])
+            else:
+                filename = None
+        if not filename:
+            return ""
+        url = f"{cls.SMILE_BASE}{filename}"
+        return f'<img class="nga-smiley" src="{url}" alt="[{inner}]">'
+
+    @staticmethod
+    def _safe_url(url: str) -> str:
+        url = url.strip()
+        return url if url.startswith(("http://", "https://")) else "#"
+
+    @staticmethod
+    def _safe_color(color: str) -> str:
+        color = color.strip()
+        if re.match(r"^#[0-9a-fA-F]{3,6}$|^[a-zA-Z]+$|^rgb\(\d+,\s*\d+,\s*\d+\)$", color):
+            return color
+        return "#e0e0e0"
+
     def _content_to_html(self, content: str) -> str:
-        """将 NGA 内容（HTML + BBCode 混合）转为 HTML，保留图片位置"""
+        """将 NGA 内容（HTML + BBCode 混合）转为 HTML"""
         if not content:
             return ""
-
         text = content
 
-        # [img]./path[/img] → <img> 标签（保持原始位置）
-        def replace_img(match):
-            src = self._resolve_img_url(match.group(1))
-            return f'<img class="nga-inline-img" src="{src}" />'
+        # 1. 保留换行，清理所有 HTML 标签
+        text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
+        text = re.sub(r"<[^>]+>", "", text)
 
-        text = self._IMG_PATTERN.sub(replace_img, text)
+        # 2. HTML 数字字符引用 → 实际 Unicode（&#129300; 类 emoji）
+        text = re.sub(r"&#(\d+);", lambda m: chr(int(m.group(1))), text)
+        text = re.sub(r"&#x([0-9a-fA-F]+);", lambda m: chr(int(m.group(1), 16)), text)
 
-        # <br/> 保留为 HTML 换行
-        text = text.replace("<br/>", "<br>")
+        # 3. NGA 表情 [s:series:name] 或 [s:N] → <img>
+        text = re.sub(r"\[s:(.{1,20}?)\]", self._smiley_repl, text, flags=re.IGNORECASE)
 
-        # 移除其他 HTML 标签（但保留刚生成的 <img> 和 <br>）
-        text = re.sub(r"<(?!img |br|/img)[^>]+>", "", text)
+        # 4. [img] → <img class="nga-inline-img">
+        def _img_repl(m: re.Match) -> str:
+            src = self._resolve_img_url(m.group(1).strip())
+            return f'<img class="nga-inline-img" src="{src}">'
+        text = re.sub(r"\[img\](.*?)\[/img\]", _img_repl, text, flags=re.IGNORECASE)
 
-        # 清理 BBCode 标签
-        for pattern, replacement in self._BBCODE_PATTERNS:
-            text = pattern.sub(replacement, text)
+        # 5. [quote=xxx] 或 [quote] → blockquote（截断超长内容）
+        def _quote_repl(m: re.Match) -> str:
+            inner = m.group(1).strip()
+            preview = inner[:80] + ("…" if len(inner) > 80 else "")
+            return f'<blockquote class="nga-quote">{preview}</blockquote>'
+        text = re.sub(
+            r"\[quote(?:=[^\]]+)?\](.*?)\[/quote\]",
+            _quote_repl,
+            text,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
 
-        # 清理多余换行
+        # 6. 格式化标签
+        text = re.sub(r"\[b\](.*?)\[/b\]", r"<strong>\1</strong>", text, flags=re.IGNORECASE)
+        text = re.sub(r"\[i\](.*?)\[/i\]", r"<em>\1</em>", text, flags=re.IGNORECASE)
+        text = re.sub(r"\[u\](.*?)\[/u\]", r"<u>\1</u>", text, flags=re.IGNORECASE)
+        text = re.sub(r"\[s\](.*?)\[/s\]", r"<s>\1</s>", text, flags=re.IGNORECASE)
+
+        # 7. [color] / [size]
+        text = re.sub(
+            r"\[color=([^\]]+)\](.*?)\[/color\]",
+            lambda m: f'<span style="color:{self._safe_color(m.group(1))}">{m.group(2)}</span>',
+            text,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        text = re.sub(
+            r"\[size=(\d+)(%?)\](.*?)\[/size\]",
+            lambda m: f'<span style="font-size:{m.group(1)}%">{m.group(3)}</span>',
+            text,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+
+        # 8. [url]
+        text = re.sub(
+            r"\[url=([^\]]+)\](.*?)\[/url\]",
+            lambda m: f'<a class="nga-link" href="{self._safe_url(m.group(1))}">{m.group(2)}</a>',
+            text,
+            flags=re.IGNORECASE,
+        )
+        text = re.sub(
+            r"\[url\](.*?)\[/url\]",
+            lambda m: f'<a class="nga-link" href="{self._safe_url(m.group(1))}">{m.group(1)}</a>',
+            text,
+            flags=re.IGNORECASE,
+        )
+
+        # 9. [code]
+        text = re.sub(
+            r"\[code\](.*?)\[/code\]",
+            r'<pre class="nga-code">\1</pre>',
+            text,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+
+        # 10. [list][*]...[/list]
+        def _list_repl(m: re.Match) -> str:
+            items = [i.strip() for i in re.split(r"\[\*\]", m.group(1)) if i.strip()]
+            lis = "".join(f"<li>{item}</li>" for item in items)
+            return f'<ul class="nga-list">{lis}</ul>'
+        text = re.sub(
+            r"\[list\](.*?)\[/list\]",
+            _list_repl,
+            text,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        text = re.sub(r"\[\*\]", "• ", text)
+
+        # 11. [collapse=title]content[/collapse]
+        def _collapse_repl(m: re.Match) -> str:
+            return (
+                f'<div class="nga-collapse">'
+                f'<div class="nga-collapse-title">{m.group(1)}</div>'
+                f'<div class="nga-collapse-body">{m.group(2).strip()}</div>'
+                f'</div>'
+            )
+        text = re.sub(
+            r"\[collapse=([^\]]+)\](.*?)\[/collapse\]",
+            _collapse_repl,
+            text,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+
+        # 12. [align=xxx]
+        text = re.sub(
+            r"\[align=([^\]]+)\](.*?)\[/align\]",
+            r'<div style="text-align:\1">\2</div>',
+            text,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+
+        # 13. [table][tr][td]
+        text = re.sub(
+            r"\[table\](.*?)\[/table\]",
+            r'<table class="nga-table">\1</table>',
+            text,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        text = re.sub(r"\[tr\](.*?)\[/tr\]", r"<tr>\1</tr>", text, flags=re.IGNORECASE | re.DOTALL)
+        text = re.sub(r"\[td\](.*?)\[/td\]", r"<td>\1</td>", text, flags=re.IGNORECASE | re.DOTALL)
+
+        # 14. 辅助链接标签 → 保留内容
+        text = re.sub(r"\[tid=\d+\](.*?)\[/tid\]", r"\1", text, flags=re.IGNORECASE)
+        text = re.sub(r"\[pid=[^\]]+\](.*?)\[/pid\]", r"\1", text, flags=re.IGNORECASE)
+
+        # 15. catch-all：移除所有剩余 BBCode（含 [xxx:xxx] 含冒号格式）
+        text = re.sub(r"\[/?[\w][\w:]*(?:=[^\]]*)?\]", "", text)
+
+        # 16. 换行 → <br>，合并多余换行
+        text = text.replace("\n", "<br>")
         text = re.sub(r"(<br>\s*){3,}", "<br><br>", text)
-        text = text.strip()
-
-        return text
+        return text.strip()
 
     def _parse_response(self, text: str) -> dict:
         """解析 NGA API 响应（JS 格式 → dict）"""
-        # 去掉可能的 BOM 和首尾空白
-        text = text.strip().lstrip("\ufeff")
+        text = text.strip().lstrip("﻿")
 
-        # 去掉 JS 前缀: window.script_muti_get_var_store=
         prefix = "window.script_muti_get_var_store="
         if text.startswith(prefix):
             text = text[len(prefix):]
         else:
-            # 尝试找到 JSON 开始的位置
             idx = text.find("{")
             if idx >= 0:
                 text = text[idx:]
@@ -161,7 +370,6 @@ class NgaParser(BaseParser):
         config = get_config()
         timeout = config.media_parser_timeout
 
-        # 构建请求头（加入 Cookie）
         headers = dict(self.HEADERS)
         if config.media_parser_nga_cookies:
             headers["Cookie"] = config.media_parser_nga_cookies
@@ -177,38 +385,31 @@ class NgaParser(BaseParser):
             response = await client.get(url)
             response.raise_for_status()
 
-            # NGA 使用 GBK 编码
             raw_text = response.content.decode("gbk", errors="replace")
             data = self._parse_response(raw_text)
 
         inner = data.get("data", {})
 
-        # 帖子元信息
         thread = inner.get("__T", {})
         subject = thread.get("subject", "无标题")
         replies = thread.get("replies", 0)
         author_id = str(thread.get("authorid", ""))
 
-        # 用户信息
         users = inner.get("__U", {})
         user = users.get(author_id, {})
         author_name = user.get("username", "Unknown")
         author_avatar = user.get("avatar", "")
 
-        # 版块信息
         forum_info = inner.get("__F", {})
         forum_name = forum_info.get("name", "")
 
-        # 首楼内容（__R 的 key "0" 或 0 即为主楼）
         posts = inner.get("__R", {})
         first_post = posts.get("0") or posts.get(0) or {}
         raw_content = first_post.get("content", "")
         post_date = first_post.get("postdate", "")
 
-        # 处理内容（保留图片位置的 HTML）
         html_content = self._content_to_html(raw_content)
 
-        # 提取图片
         media_urls = self._extract_images(first_post)
         thumbnail = media_urls[0]["url"] if media_urls else None
 
@@ -248,7 +449,6 @@ class NgaParser(BaseParser):
         config = get_config()
         timeout = config.media_parser_timeout
 
-        # 构建请求头（加入 Cookie）
         headers = dict(self.HEADERS)
         if config.media_parser_nga_cookies:
             headers["Cookie"] = config.media_parser_nga_cookies
