@@ -337,7 +337,16 @@ class NgaParser(BaseParser):
                 logger.error(f"[NgaParser] Unexpected response format: {text[:200]}")
                 raise ValueError("NGA API 返回格式异常")
 
-        return json.loads(text, strict=False)
+        try:
+            return json.loads(text, strict=False)
+        except json.JSONDecodeError as e:
+            start = max(0, e.pos - 100)
+            end = min(len(text), e.pos + 100)
+            logger.warning(
+                f"[NgaParser] JSON 解析失败: {e}  "
+                f"附近内容: ...{text[start:end]}..."
+            )
+            raise
 
     def _extract_images(self, post: dict) -> list[dict]:
         """从帖子中提取图片附件"""
@@ -375,17 +384,25 @@ class NgaParser(BaseParser):
         else:
             logger.warning("[NgaParser] 未配置 NGA Cookies，API 访问可能被拒绝（403）")
 
-        async with httpx.AsyncClient(
-            timeout=timeout,
-            headers=headers,
-            follow_redirects=True,
-        ) as client:
-            url = f"{self.API_BASE}/read.php?tid={resource_id}&lite=js&v2"
-            response = await client.get(url)
-            response.raise_for_status()
-
-            raw_text = response.content.decode("gbk", errors="replace")
-            data = self._parse_response(raw_text)
+        url = f"{self.API_BASE}/read.php?tid={resource_id}&lite=js&v2"
+        data = None
+        for attempt in range(2):
+            try:
+                async with httpx.AsyncClient(
+                    timeout=timeout,
+                    headers=headers,
+                    follow_redirects=True,
+                ) as client:
+                    response = await client.get(url)
+                    response.raise_for_status()
+                    raw_text = response.content.decode("gbk", errors="replace")
+                    data = self._parse_response(raw_text)
+                break
+            except (json.JSONDecodeError, ValueError) as e:
+                if attempt == 0:
+                    logger.warning(f"[NgaParser] 解析失败，重试中 (tid={resource_id}): {e}")
+                    continue
+                raise
 
         inner = data.get("data", {})
 
