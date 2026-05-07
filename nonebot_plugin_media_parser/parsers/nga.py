@@ -376,10 +376,13 @@ class NgaParser(BaseParser):
                 f"[NgaParser] JSON 解析失败，尝试截断恢复 (pos={e.pos}): {e.msg}  "
                 f"附近内容: ...{text[start:end]}..."
             )
+            error_pos = e.pos
+            original_error = e
+
         try:
-            return json.loads(self._truncate_and_close(text, e.pos), strict=False)
+            return json.loads(self._truncate_and_close(text, error_pos), strict=False)
         except json.JSONDecodeError:
-            raise e
+            raise original_error
 
     def _extract_images(self, post: dict) -> list[dict]:
         """从帖子中提取图片附件"""
