@@ -1,6 +1,6 @@
 # Nonebot 媒体解析插件
 
-自动解析 Twitter、Pixiv、E-hentai、NGA、JM 链接，生成预览卡片并发送媒体文件。
+自动解析 Twitter、Pixiv、E-hentai、NGA、JM、Magnet 链接，生成预览卡片并发送媒体文件。
 
 ## 功能特性
 
@@ -9,11 +9,13 @@
 - 📚 **E-hentai 解析**：支持画廊解析（支持 Cookies 访问 exhentai/赞助画廊），优先显示日文标题
 - 💬 **NGA 解析**：支持帖子解析，显示首楼内容、附件图片，NGA 风格深色卡片
 - 🈲 **JM 解析**：支持 `jm123456` 与专辑链接解析，返回封面、标题、标签，并单独发送标题文本
+- 🧲 **Magnet 解析**：通过 [whatslink.info](https://whatslink.info) 查询资源名/大小/文件数，并将多张内容截图合成一张自适应网格图发送
 - 🖼️ **预览卡片**：各平台专属模板 + 通用模板，自适应宽度
 - 🌐 **翻译功能**：支持手动翻译与自动翻译，按平台独立开关，兼容 OpenAI 接口
 - 📦 **合并转发**：可配置合并转发模式，避免刷屏（含超时保护，防止大文件重复发送）
-- � **私聊来源转发**：支持指定来源 QQ，转发到指定群聊/私聊，媒体自动改 hash
-- �🔒 **防屏蔽处理**：自动修改文件哈希，降低屏蔽风险
+- 📨 **私聊来源转发**：支持指定来源 QQ，转发到指定群聊/私聊，媒体自动改 hash
+- 🚦 **速率限制**：用户级滑动窗口配额（小时/日）+ 单条消息链接数上限 + 群/用户豁免名单 + SQLite 持久化；超额提示模板可定制
+- 🔒 **防屏蔽处理**：自动修改文件哈希，降低屏蔽风险
 - ⚙️ **灵活配置**：支持模块开关、黑白名单、GIF 转换开关等
 - 🧩 **高可扩展性**：统一解析器接口，添加新平台仅需 4 步
 
@@ -74,6 +76,7 @@ MEDIA_PARSER_PIXIV_ENABLED=true
 MEDIA_PARSER_EHENTAI_ENABLED=false
 MEDIA_PARSER_NGA_ENABLED=true
 MEDIA_PARSER_JM_ENABLED=false
+MEDIA_PARSER_MAGNET_ENABLED=true
 
 # 群组控制（whitelist / blacklist）
 MEDIA_PARSER_GROUP_MODE=blacklist
@@ -119,6 +122,24 @@ MEDIA_PARSER_AUTO_TRANSLATE_EHENTAI=false
 MEDIA_PARSER_AUTO_TRANSLATE_NGA=false
 MEDIA_PARSER_AUTO_TRANSLATE_JM=false
 MEDIA_PARSER_AUTO_TRANSLATE_MIN_CHARS=20
+
+# Magnet 解析（whatslink.info）
+MEDIA_PARSER_MAGNET_API_BASE=https://whatslink.info/api/v1/link
+MEDIA_PARSER_MAGNET_MAX_SCREENSHOTS=6
+MEDIA_PARSER_MAGNET_GRID_MAX_WIDTH=1600
+
+# 速率限制
+MEDIA_PARSER_RATE_LIMIT_ENABLED=true
+MEDIA_PARSER_RATE_LIMIT_HOURLY=8
+MEDIA_PARSER_RATE_LIMIT_DAILY=30
+MEDIA_PARSER_RATE_LIMIT_PER_MESSAGE=3
+MEDIA_PARSER_RATE_LIMIT_EXEMPT_USERS=[]
+MEDIA_PARSER_RATE_LIMIT_EXEMPT_GROUPS=[]
+MEDIA_PARSER_RATE_LIMIT_RELAY_EXEMPT=true
+MEDIA_PARSER_RATE_LIMIT_DB_PATH=./data/media_parser/rate_limit.db
+MEDIA_PARSER_RATE_LIMIT_HOURLY_MSG="@{user} 已达每小时解析上限 {limit} 次，{reset_in} 后可继续。"
+MEDIA_PARSER_RATE_LIMIT_DAILY_MSG="@{user} 已达今日解析上限 {limit} 次，{reset_in} 后可继续。"
+MEDIA_PARSER_RATE_LIMIT_PER_MESSAGE_MSG="单条消息最多解析 {limit} 个链接，已丢弃 {dropped} 个。"
 ```
 
 ## 使用
@@ -130,6 +151,7 @@ MEDIA_PARSER_AUTO_TRANSLATE_MIN_CHARS=20
 - **E-hentai**：`https://e-hentai.org/g/123456/abcdef1234/`（支持 exhentai）
 - **NGA**：`https://bbs.nga.cn/read.php?tid=12345678`（支持 ngabbs.com / nga.178.com）
 - **JM**：`jm123456` 或 `https://18comic.xxx/album/123456`（支持大小写 `JM`）
+- **Magnet**：`magnet:?xt=urn:btih:<hash>...`，调用 [whatslink.info](https://whatslink.info) 获取资源信息与内容截图，返回卡片 + 自适应网格拼图
 
 ### 翻译用法
 
@@ -144,6 +166,17 @@ MEDIA_PARSER_AUTO_TRANSLATE_MIN_CHARS=20
 - **目标列表**：`MEDIA_PARSER_RELAY_TARGET_GROUP_IDS=[111111,222222]`、`MEDIA_PARSER_RELAY_TARGET_PRIVATE_IDS=[333333]`
 - **转发规则**：来源私聊消息若命中可解析链接，则转发原消息并附带解析结果；若未命中则直接转发原消息
 - **媒体处理**：原消息中图片/视频/语音会先改 hash 再转发
+
+### 速率限制
+
+防止单个用户/群体高频解析占用第三方 API 配额。
+
+- **计数语义**：按链接计数；同一消息内 `(平台, 资源ID)` 去重；全局按用户（跨群累加）；所有平台合并；滑动窗口（最近 1h / 24h）
+- **三类上限**：每小时 (`HOURLY`)、每日 (`DAILY`)、单条消息链接数 (`PER_MESSAGE`)。任一值设为 `0` 表示该类不限制
+- **豁免**：`EXEMPT_USERS` 或 `EXEMPT_GROUPS` **任一命中即豁免**全部三类上限
+- **Relay 路径**：`RATE_LIMIT_RELAY_EXEMPT=true`（默认）使来源私聊转发路径不受速率限制
+- **持久化**：SQLite，默认 `./data/media_parser/rate_limit.db`，自动建表/清理；DB 故障时 fail-open 放行
+- **超额提示**：三类上限分别可定制模板，可用变量：`{user}` 用户昵称、`{user_id}` 用户 QQ、`{limit}` 上限值、`{used}` 当前已用、`{reset_in}` 距离 +1 的剩余时间（人类可读）、`{dropped}` 本次被丢弃的链接数。未知变量会保留原样，可在模板中写 `[CQ:at,qq={user_id}]` 进行真实 @提及
 
 ## 项目结构
 
@@ -162,14 +195,17 @@ nonebot-plugin-media-parser/
     │   ├── link_router.py          # 链接识别 & 解析器路由
     │   ├── media_processor.py      # 哈希修改 & 文件处理
     │   ├── permission.py           # 权限 & 平台开关检查
-    │   └── relay.py                # 私聊来源转发
+    │   ├── rate_limit.py           # 速率限制（SQLite 滑动窗口）
+    │   ├── relay.py                # 私聊来源转发
+    │   └── translator.py           # 翻译器（OpenAI 兼容）
     ├── parsers/
     │   ├── base.py                 # 解析器基类
     │   ├── twitter.py              # Twitter 解析器
     │   ├── pixiv.py                # Pixiv 解析器
     │   ├── ehentai.py              # E-hentai 解析器
     │   ├── nga.py                  # NGA 解析器
-    │   └── jm.py                   # JM 解析器
+    │   ├── jm.py                   # JM 解析器
+    │   └── magnet.py               # Magnet 解析器（whatslink.info）
     ├── models/
     │   └── media.py                # MediaInfo / MediaFile 数据模型
     ├── templates/

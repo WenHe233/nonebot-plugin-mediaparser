@@ -24,6 +24,8 @@ class MediaParserConfig(BaseModel):
     media_parser_nga_enabled: bool = True
     # 是否启用 JM 解析
     media_parser_jm_enabled: bool = False
+    # 是否启用 magnet 链接解析（whatslink.info）
+    media_parser_magnet_enabled: bool = True
 
     # ========== 群组控制 ==========
     # 控制模式：whitelist（白名单）/ blacklist（黑名单）
@@ -93,6 +95,42 @@ class MediaParserConfig(BaseModel):
     media_parser_auto_translate_jm: bool = True
     # 自动翻译触发的最小字符数（排除链接、标签等无关内容后）
     media_parser_auto_translate_min_chars: int = 20
+
+    # ========== Magnet 解析 ==========
+    # whatslink.info API 端点
+    media_parser_magnet_api_base: str = "https://whatslink.info/api/v1/link"
+    # screenshots 拼图最大张数
+    media_parser_magnet_max_screenshots: int = 6
+    # 拼图成品最大宽度（像素）
+    media_parser_magnet_grid_max_width: int = 1600
+
+    # ========== 速率限制 ==========
+    # 总开关
+    media_parser_rate_limit_enabled: bool = True
+    # 单用户每小时最多解析次数（0 = 不限）
+    media_parser_rate_limit_hourly: int = 8
+    # 单用户每天最多解析次数（0 = 不限）
+    media_parser_rate_limit_daily: int = 30
+    # 单条消息最多可解析的链接数（0 = 不限）
+    media_parser_rate_limit_per_message: int = 3
+    # 豁免用户名单（命中即不计数也不限制）
+    media_parser_rate_limit_exempt_users: Set[int] = set()
+    # 豁免群名单（命中即不计数也不限制）
+    media_parser_rate_limit_exempt_groups: Set[int] = set()
+    # relay 路径是否豁免速率限制
+    media_parser_rate_limit_relay_exempt: bool = True
+    # SQLite 持久化路径
+    media_parser_rate_limit_db_path: str = "./data/media_parser/rate_limit.db"
+    # 超额提示模板（支持变量 {user} {limit} {used} {reset_in} {dropped}，未知变量保留原样）
+    media_parser_rate_limit_hourly_msg: str = (
+        "@{user} 已达每小时解析上限 {limit} 次，{reset_in} 后可继续。"
+    )
+    media_parser_rate_limit_daily_msg: str = (
+        "@{user} 已达今日解析上限 {limit} 次，{reset_in} 后可继续。"
+    )
+    media_parser_rate_limit_per_message_msg: str = (
+        "单条消息最多解析 {limit} 个链接，已丢弃 {dropped} 个。"
+    )
 
 
 # 全局配置实例

@@ -37,6 +37,10 @@ class LinkRouter:
             re.compile(r"\bjm(\d+)\b", re.IGNORECASE),
             re.compile(r"(?:https?://)?(?:18comic|jmcomic)\.[^\s/]+/album/(\d+)", re.IGNORECASE),
         ],
+        "magnet": [
+            # 捕获整个 magnet URI（不含空白），作为 resource_id 直接传给 API
+            re.compile(r"(magnet:\?[^\s]+)", re.IGNORECASE),
+        ],
     }
 
     # 解析器映射（延迟导入）
@@ -48,6 +52,7 @@ class LinkRouter:
         if cls._parser_map is None:
             from ..parsers.ehentai import EhentaiParser
             from ..parsers.jm import JmParser
+            from ..parsers.magnet import MagnetParser
             from ..parsers.nga import NgaParser
             from ..parsers.pixiv import PixivParser
             from ..parsers.twitter import TwitterParser
@@ -58,6 +63,7 @@ class LinkRouter:
                 "ehentai": EhentaiParser,
                 "nga": NgaParser,
                 "jm": JmParser,
+                "magnet": MagnetParser,
             }
         return cls._parser_map
 

@@ -1,13 +1,13 @@
 """
 Nonebot 媒体解析插件
 
-自动解析 Twitter/Pixiv/E-hentai 链接，生成预览卡片并发送媒体文件
+自动解析 Twitter/Pixiv/E-hentai/NGA/JM/Magnet 链接，生成预览卡片并发送媒体文件
 """
 
 import asyncio
 import base64
 
-from nonebot import on_message
+from nonebot import get_driver, on_message
 from nonebot.adapters.onebot.v11 import (
     Bot,
     GroupMessageEvent,
@@ -22,13 +22,14 @@ from .core.card_generator import CardGenerator
 from .core.link_router import LinkRouter
 from .core.media_processor import MediaProcessor
 from .core.permission import PermissionChecker
+from .core.rate_limit import format_template, get_limiter, humanize_seconds
 from .core.relay import RelayService
 from .core.translator import Translator
 from .models.media import MediaFile
 
 __plugin_meta__ = PluginMetadata(
     name="媒体解析器",
-    description="自动解析 Twitter/Pixiv/E-hentai 链接，生成预览卡片并发送媒体文件",
+    description="自动解析 Twitter/Pixiv/E-hentai/NGA/JM/Magnet 链接，生成预览卡片并发送媒体文件",
     usage="直接发送支持的链接即可自动解析",
     type="application",
     homepage="https://github.com/your-name/nonebot-plugin-media-parser",
@@ -39,6 +40,98 @@ __plugin_meta__ = PluginMetadata(
 
 # 消息匹配器（优先级较低，不阻断其他插件）
 media_parser = on_message(priority=50, block=False)
+
+
+@get_driver().on_startup
+async def _init_rate_limiter() -> None:
+    """启动时初始化速率限制器（建表 + 清理旧数据）"""
+    await get_limiter(get_config()).setup()
+
+
+async def filter_and_count_matches(
+    text: str,
+    user_id: int,
+    group_id: int | None,
+    user_nickname: str,
+    config: MediaParserConfig,
+    apply_rate_limit: bool,
+) -> tuple[list[tuple[str, str, object]], list[str]]:
+    """
+    匹配链接 → (platform, resource_id) 去重 → 单条上限 → 用户配额。
+
+    返回 (allowed_matches, notice_texts)。
+    apply_rate_limit=False 时跳过上限/配额/豁免检查，但仍做去重。
+    """
+    matches = LinkRouter.match(text)
+    if not matches:
+        return [], []
+
+    # 1. 去重 (platform, resource_id)
+    seen: set[tuple[str, str]] = set()
+    deduped: list[tuple[str, str, object]] = []
+    for platform, resource_id, parser in matches:
+        key = (platform, resource_id)
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append((platform, resource_id, parser))
+
+    notices: list[str] = []
+
+    if not apply_rate_limit or not config.media_parser_rate_limit_enabled:
+        return deduped, notices
+
+    limiter = get_limiter(config)
+    if limiter.is_exempt(user_id, group_id):
+        return deduped, notices
+
+    # 2. 单条消息链接数上限
+    cap = config.media_parser_rate_limit_per_message
+    if cap > 0 and len(deduped) > cap:
+        dropped = len(deduped) - cap
+        deduped = deduped[:cap]
+        notices.append(
+            format_template(
+                config.media_parser_rate_limit_per_message_msg,
+                user=user_nickname,
+                user_id=user_id,
+                limit=cap,
+                dropped=dropped,
+            )
+        )
+
+    # 3. 用户配额（滑动窗口，按链接计数）
+    result = await limiter.check_and_count(user_id, len(deduped))
+    if result.allowed < len(deduped):
+        dropped_by_quota = len(deduped) - result.allowed
+        if result.hit == "hourly":
+            tpl = config.media_parser_rate_limit_hourly_msg
+            limit = config.media_parser_rate_limit_hourly
+            used = result.used_hourly
+        else:
+            tpl = config.media_parser_rate_limit_daily_msg
+            limit = config.media_parser_rate_limit_daily
+            used = result.used_daily
+        notices.append(
+            format_template(
+                tpl,
+                user=user_nickname,
+                user_id=user_id,
+                limit=limit,
+                used=used,
+                reset_in=humanize_seconds(result.reset_in_seconds),
+                dropped=dropped_by_quota,
+            )
+        )
+        deduped = deduped[: result.allowed]
+
+    return deduped, notices
+
+
+def _event_nickname(event: GroupMessageEvent | PrivateMessageEvent) -> str:
+    sender = getattr(event, "sender", None)
+    nickname = getattr(sender, "nickname", None) if sender else None
+    return nickname or str(event.user_id)
 
 
 async def process_media_file(file: MediaFile, config: MediaParserConfig) -> MessageSegment | None:
@@ -167,19 +260,31 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                 await bot.send(event, "正在记录合并转发消息，输入end结束")
             return
 
+        apply_rl_for_relay = not config.media_parser_rate_limit_relay_exempt
+        user_nickname = _event_nickname(event)
+
         if relay_service.is_recording(source_user_id):
             if relay_text.lower() == "end":
                 recorded_messages = relay_service.finish_recording(source_user_id)
                 if recorded_messages:
                     await relay_service.forward_recording(bot, recorded_messages)
-                    parsed_segments = await collect_parsed_segments_from_messages(
+                    parsed_segments, notices = await collect_parsed_segments_from_messages(
                         messages=recorded_messages,
                         config=config,
                         permission_checker=permission_checker,
                         card_generator=card_generator,
+                        user_id=source_user_id,
+                        group_id=None,
+                        user_nickname=user_nickname,
+                        apply_rate_limit=apply_rl_for_relay,
                     )
                     if parsed_segments:
                         await relay_service.forward_segments(bot, parsed_segments)
+                    for notice in notices:
+                        try:
+                            await bot.send(event, notice)
+                        except Exception:
+                            pass
                 await bot.send(event, "已合并转发")
                 return
             relay_service.append_recording_message(source_user_id, event.message)
@@ -188,14 +293,23 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
         relay_message = await relay_service.build_relay_message(bot, event.message)
         await relay_service.forward_message(bot, relay_message)
 
-        parsed_segments = await collect_parsed_segments_from_messages(
+        parsed_segments, notices = await collect_parsed_segments_from_messages(
             messages=[event.message],
             config=config,
             permission_checker=permission_checker,
             card_generator=card_generator,
+            user_id=source_user_id,
+            group_id=None,
+            user_nickname=user_nickname,
+            apply_rate_limit=apply_rl_for_relay,
         )
         if parsed_segments:
             await relay_service.forward_segments(bot, parsed_segments)
+        for notice in notices:
+            try:
+                await bot.send(event, notice)
+            except Exception:
+                pass
         return
 
     if isinstance(event, GroupMessageEvent) and not permission_checker.check_group(event):
@@ -212,9 +326,24 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
 
     need_translate = "翻译" in text
 
-    matches = LinkRouter.match(text)
+    group_id = event.group_id if isinstance(event, GroupMessageEvent) else None
+    matches, notices = await filter_and_count_matches(
+        text=text,
+        user_id=int(event.user_id),
+        group_id=group_id,
+        user_nickname=_event_nickname(event),
+        config=config,
+        apply_rate_limit=True,
+    )
+
+    for notice in notices:
+        try:
+            await bot.send(event, notice)
+        except Exception as e:
+            logger.warning(f"[MediaParser] 发送限速提示失败: {e}")
+
     if not matches:
-        logger.debug(f"[MediaParser] 未匹配到支持链接: {text}")
+        logger.debug(f"[MediaParser] 无可处理链接（未匹配/已用尽配额）: {text}")
         return
 
     for platform, resource_id, parser in matches:
@@ -246,16 +375,29 @@ async def collect_parsed_segments_from_messages(
     config: MediaParserConfig,
     permission_checker: PermissionChecker,
     card_generator: CardGenerator,
-) -> list[MessageSegment]:
+    user_id: int,
+    group_id: int | None,
+    user_nickname: str,
+    apply_rate_limit: bool,
+) -> tuple[list[MessageSegment], list[str]]:
     from nonebot import logger
 
     parsed_segments: list[MessageSegment] = []
+    all_notices: list[str] = []
     for message in messages:
         text = message.extract_plain_text()
         if not text:
             continue
         need_translate = "翻译" in text
-        matches = LinkRouter.match(text)
+        matches, notices = await filter_and_count_matches(
+            text=text,
+            user_id=user_id,
+            group_id=group_id,
+            user_nickname=user_nickname,
+            config=config,
+            apply_rate_limit=apply_rate_limit,
+        )
+        all_notices.extend(notices)
         if not matches:
             continue
         for platform, resource_id, parser in matches:
@@ -273,7 +415,7 @@ async def collect_parsed_segments_from_messages(
                 )
             except Exception as e:
                 logger.error(f"[Relay] 解析失败 ({platform}/{resource_id}): {e}")
-    return parsed_segments
+    return parsed_segments, all_notices
 
 
 async def build_messages_for_match(

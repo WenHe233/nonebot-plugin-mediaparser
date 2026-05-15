@@ -43,6 +43,7 @@ class CardGenerator:
         "ehentai": "#660611",
         "nga": "#6b8e23",
         "jm": "#f05b72",
+        "magnet": "#8a2be2",
     }
 
     # 平台显示名称
@@ -52,6 +53,7 @@ class CardGenerator:
         "ehentai": "E-HENTAI",
         "nga": "NGA",
         "jm": "JM",
+        "magnet": "MAGNET",
     }
 
     _fonts_ready: bool = False  # 类级标志，只需成功下载一次

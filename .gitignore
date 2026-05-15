@@ -76,4 +76,4 @@ Media Parser Plugin Dev.md
 temp/
 preview/
 
-# Fonts (auto-downloaded to data/fonts/ at runtime)
+.claude/

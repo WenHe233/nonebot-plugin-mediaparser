@@ -54,6 +54,7 @@ class PermissionChecker:
             "ehentai": self.config.media_parser_ehentai_enabled,
             "nga": self.config.media_parser_nga_enabled,
             "jm": self.config.media_parser_jm_enabled,
+            "magnet": self.config.media_parser_magnet_enabled,
         }
         return platform_config_map.get(platform, False)
 
