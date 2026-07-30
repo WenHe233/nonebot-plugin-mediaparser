@@ -578,22 +578,34 @@ class NgaParser(BaseParser):
 
     @staticmethod
     def _required_response_parts(data: dict) -> tuple[dict, dict, dict]:
-        """校验并返回主题、用户表和首楼。"""
+        """校验并返回主题、用户表和首楼。
+
+        NGA 的精简响应有时只返回 ``__R``，主题字段会随首楼一起返回，
+        并不总是存在独立的 ``__T``。因此 ``__T`` 是可选的，但首楼必须
+        存在且至少包含一个可用于构建卡片的核心字段。
+        """
         inner = data.get("data")
         if not isinstance(inner, dict):
             raise ValueError("NGA API 响应缺少 data")
 
         thread = inner.get("__T")
         posts = inner.get("__R")
-        if not isinstance(thread, dict) or not isinstance(posts, dict):
-            raise ValueError("NGA API 响应缺少主题或楼层数据")
+        if thread is not None and not isinstance(thread, dict):
+            raise ValueError("NGA API 主题数据格式无效")
+        if not isinstance(posts, dict):
+            raise ValueError("NGA API 响应缺少楼层数据")
 
         first_post = posts.get("0") or posts.get(0)
         if not isinstance(first_post, dict):
             raise ValueError("NGA API 响应缺少首楼")
+        if not any(
+            first_post.get(field) not in (None, "")
+            for field in ("tid", "subject", "authorid", "author", "content", "postdate")
+        ):
+            raise ValueError("NGA API 首楼数据不完整")
 
         users = inner.get("__U")
-        return thread, users if isinstance(users, dict) else {}, first_post
+        return thread or {}, users if isinstance(users, dict) else {}, first_post
 
     @classmethod
     def _is_nga_host(cls, hostname: str | None) -> bool:
@@ -776,9 +788,14 @@ class NgaParser(BaseParser):
             raise ValueError("NGA API 连续两次返回无效响应")
 
         inner = data["data"]
-        subject = thread.get("subject", "无标题")
-        replies = thread.get("replies", 0)
-        author_id = str(thread.get("authorid", ""))
+        subject = thread.get("subject") or first_post.get("subject") or "无标题"
+        replies = thread.get("replies")
+        if replies is None:
+            replies = first_post.get("replies", 0)
+        author_id_value = thread.get("authorid")
+        if author_id_value in (None, ""):
+            author_id_value = first_post.get("authorid", "")
+        author_id = str(author_id_value)
 
         user = users.get(author_id, {})
         if not user and author_id.isdigit():

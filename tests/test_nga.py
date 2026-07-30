@@ -110,6 +110,45 @@ async def test_incomplete_response_retries_once(monkeypatch, nga_config):
 
 
 @pytest.mark.asyncio
+async def test_truncated_response_without_thread_uses_first_post(monkeypatch, nga_config):
+    payload = {
+        "data": {
+            "__GLOBAL": {},
+            "__U": {
+                "60953640": {
+                    "username": "lolilolilolix3",
+                    "avatar": "",
+                }
+            },
+            "__R": {
+                "0": {
+                    "tid": 47265260,
+                    "subject": "来自首楼的主题",
+                    "authorid": 60953640,
+                    "author": "首楼作者",
+                    "content": "首楼正文",
+                    "postdate": "1720000000",
+                    "attachs": {},
+                }
+            },
+        }
+    }
+    body = "window.script_muti_get_var_store=" + json.dumps(payload, ensure_ascii=True)
+    body = body[:-2].encode("gbk")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=body)
+
+    _install_transport(monkeypatch, handler)
+    result = await NgaParser().parse("47265260")
+
+    assert result.title == "来自首楼的主题"
+    assert result.author == "lolilolilolix3"
+    assert result.author_id == "60953640"
+    assert result.description == "首楼正文"
+
+
+@pytest.mark.asyncio
 async def test_username_falls_back_to_thread_then_uid(monkeypatch, nga_config):
     responses = [
         _api_body(username=None, thread_author="主题作者"),
