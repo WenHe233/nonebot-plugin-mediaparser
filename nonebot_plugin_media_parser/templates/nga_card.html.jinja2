@@ -31,7 +31,9 @@
                 <img src="{{ user_avatar }}" alt="">
             </div>
             {% else %}
-            <div class="nga-avatar"></div>
+            <div class="nga-avatar nga-avatar-initial">
+                {{ (author | default("?", true) | trim)[:1] or "?" }}
+            </div>
             {% endif %}
             <span class="nga-username">{{ author }}</span>
             {% if date %}

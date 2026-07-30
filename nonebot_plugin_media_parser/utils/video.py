@@ -9,7 +9,12 @@ import tempfile
 from pathlib import Path
 
 
-async def mp4_to_gif(video_data: bytes, max_width: int = 320, fps: int = 15) -> bytes:
+async def mp4_to_gif(
+    video_data: bytes,
+    max_width: int = 320,
+    fps: int = 15,
+    timeout: int = 30,
+) -> bytes:
     """
     将 MP4 视频转换为 GIF
 
@@ -33,9 +38,12 @@ async def mp4_to_gif(video_data: bytes, max_width: int = 320, fps: int = 15) -> 
         # 使用调色板优化 GIF 质量
         cmd = [
             "ffmpeg",
-            "-i", input_path,
-            "-vf", f"fps={fps},scale={max_width}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
-            "-loop", "0",
+            "-i",
+            input_path,
+            "-vf",
+            f"fps={fps},scale={max_width}:-1:flags=lanczos,split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse",
+            "-loop",
+            "0",
             "-y",  # 覆盖输出文件
             output_path,
         ]
@@ -45,10 +53,26 @@ async def mp4_to_gif(video_data: bytes, max_width: int = 320, fps: int = 15) -> 
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
-        _, stderr = await process.communicate()
+        try:
+            _, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
+        except asyncio.TimeoutError as exc:
+            try:
+                process.terminate()
+            except ProcessLookupError:
+                pass
+            try:
+                await asyncio.wait_for(process.communicate(), timeout=5)
+            except asyncio.TimeoutError:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                await process.communicate()
+            raise TimeoutError(f"FFmpeg 转换超过 {timeout} 秒") from exc
 
         if process.returncode != 0:
-            raise RuntimeError(f"FFmpeg 转换失败: {stderr.decode()}")
+            error_text = stderr.decode(errors="replace")[-4000:]
+            raise RuntimeError(f"FFmpeg 转换失败: {error_text}")
 
         # 读取输出文件
         with open(output_path, "rb") as f:

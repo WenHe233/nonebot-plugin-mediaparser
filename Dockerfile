@@ -1,8 +1,16 @@
+FROM python:3.11-slim AS builder
+
+WORKDIR /build
+
+COPY pyproject.toml README.md ./
+COPY nonebot_plugin_media_parser ./nonebot_plugin_media_parser
+
+# 先构建 wheel，确保模板等包资源在 Docker 中也经过正式安装路径验证
+RUN pip wheel --no-deps --wheel-dir /wheels .
+
+
 # 基于 Python 3.11 镜像
 FROM python:3.11-slim
-
-# 设置工作目录
-WORKDIR /app
 
 # 安装系统依赖（Playwright/Chromium 需要）
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -32,18 +40,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     # 清理缓存
     && rm -rf /var/lib/apt/lists/*
 
-# 复制依赖文件
-COPY pyproject.toml .
-COPY README.md .
+# 安装构建阶段生成的正式 wheel 及其运行依赖
+COPY --from=builder /wheels /wheels
+RUN pip install --no-cache-dir /wheels/*.whl \
+    && rm -rf /wheels
 
-# 安装 Python 依赖
-RUN pip install --no-cache-dir -e .
+# 与 nonebot-plugin-htmlrender 0.7+ 的默认存储目录保持一致，避免运行时重复下载
+ENV PLAYWRIGHT_BROWSERS_PATH=/root/.local/share/nonebot2/nonebot_plugin_htmlrender
 
 # 安装 Playwright 浏览器
-RUN playwright install chromium
+RUN playwright install --with-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
 
-# 复制项目代码
-COPY . .
+# 运行目录只保留机器人入口，插件从 site-packages 加载
+WORKDIR /app
+COPY bot.py .
 
 # 暴露端口
 EXPOSE 8080

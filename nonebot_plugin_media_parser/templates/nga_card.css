@@ -82,6 +82,17 @@ body {
     object-fit: cover;
 }
 
+.nga-avatar-initial {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #5d644d;
+    color: #f1f1e8;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1;
+}
+
 .nga-username {
     font-size: 13px;
     color: #8fbc8f;

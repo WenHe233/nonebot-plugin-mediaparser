@@ -6,8 +6,10 @@ Nonebot 媒体解析插件
 
 import asyncio
 import base64
+import re
 
-from nonebot import get_driver, on_message
+import httpx
+from nonebot import get_driver, logger, on_message
 from nonebot.adapters.onebot.v11 import (
     Bot,
     GroupMessageEvent,
@@ -134,6 +136,52 @@ def _event_nickname(event: GroupMessageEvent | PrivateMessageEvent) -> str:
     return nickname or str(event.user_id)
 
 
+def _safe_resource_id(platform: str, resource_id: str) -> str:
+    if platform == "magnet":
+        match = re.search(r"btih:([a-zA-Z0-9]+)", resource_id, re.IGNORECASE)
+        return f"btih:{match.group(1)[:12]}" if match else "magnet"
+    if platform == "ehentai":
+        return resource_id.split("/", 1)[0][:32]
+    return resource_id[:64]
+
+
+def _failure_reason(exc: Exception | None) -> str:
+    if exc is None:
+        return "没有可发送内容"
+    if isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)):
+        return "请求超时"
+    if isinstance(exc, httpx.HTTPStatusError):
+        status = exc.response.status_code
+        if status in (401, 403):
+            return "访问被拒绝"
+        if status == 429:
+            return "请求过于频繁"
+        return f"上游返回 {status}"
+    if isinstance(exc, (ValueError, KeyError)):
+        return "响应无效"
+    return "内部错误"
+
+
+def _format_failure_notice(failures: list[tuple[str, str]]) -> str:
+    labels = {
+        "twitter": "Twitter",
+        "pixiv": "Pixiv",
+        "ehentai": "E-Hentai",
+        "nga": "NGA",
+        "jm": "JM",
+        "magnet": "Magnet",
+    }
+    unique: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    for platform, reason in failures:
+        key = (platform, reason)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(f"{labels.get(platform, platform)}（{reason}）")
+    return f"解析失败：{'、'.join(unique)}"
+
+
 async def process_media_file(file: MediaFile, config: MediaParserConfig) -> MessageSegment | None:
     """
     处理单个媒体文件，返回 MessageSegment
@@ -145,16 +193,16 @@ async def process_media_file(file: MediaFile, config: MediaParserConfig) -> Mess
     返回:
         MessageSegment 或 None
     """
-    data = file.data
-
-    # 修改哈希
-    if config.media_parser_modify_hash:
-        data = MediaProcessor.modify_hash_for_image(data)
-
     # 根据类型处理
     if file.media_type == "image":
+        data = file.data
+        if config.media_parser_modify_hash:
+            data = MediaProcessor.modify_hash_for_image(data)
         return MessageSegment.image(data)
     elif file.media_type == "gif":
+        data = file.data
+        if config.media_parser_modify_hash:
+            data = MediaProcessor.modify_hash_for_image(data)
         return MessageSegment.image(data)
     elif file.media_type in ("twitter_gif", "pixiv_ugoira"):
         # Twitter GIF 或 Pixiv 动图（都是 MP4 格式）
@@ -162,17 +210,29 @@ async def process_media_file(file: MediaFile, config: MediaParserConfig) -> Mess
             try:
                 from .utils.video import mp4_to_gif
 
-                gif_data = await mp4_to_gif(file.data)
+                gif_data = await mp4_to_gif(
+                    file.data,
+                    timeout=config.media_parser_timeout,
+                )
                 if config.media_parser_modify_hash:
                     gif_data = MediaProcessor.modify_hash_for_image(gif_data)
                 return MessageSegment.image(gif_data)
             except Exception:
-                pass
+                logger.exception(
+                    f"[MediaParser] 动图转换失败，回退视频: "
+                    f"media_type={file.media_type}, filename={file.filename}"
+                )
         # 转换失败或不转换，发送视频
-        video_b64 = base64.b64encode(file.data).decode()
+        video_data = file.data
+        if config.media_parser_modify_hash:
+            video_data = MediaProcessor.modify_hash(video_data)
+        video_b64 = base64.b64encode(video_data).decode()
         return MessageSegment.video(f"base64://{video_b64}")
     elif file.media_type == "video":
-        video_b64 = base64.b64encode(data).decode()
+        video_data = file.data
+        if config.media_parser_modify_hash:
+            video_data = MediaProcessor.modify_hash(video_data)
+        video_b64 = base64.b64encode(video_data).decode()
         return MessageSegment.video(f"base64://{video_b64}")
 
     return None
@@ -283,8 +343,10 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                     for notice in notices:
                         try:
                             await bot.send(event, notice)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.warning(
+                                f"[Relay] 发送源会话提示失败: error={type(exc).__name__}"
+                            )
                 await bot.send(event, "已合并转发")
                 return
             relay_service.append_recording_message(source_user_id, event.message)
@@ -308,8 +370,8 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
         for notice in notices:
             try:
                 await bot.send(event, notice)
-            except Exception:
-                pass
+            except Exception as exc:
+                logger.warning(f"[Relay] 发送源会话提示失败: error={type(exc).__name__}")
         return
 
     if isinstance(event, GroupMessageEvent) and not permission_checker.check_group(event):
@@ -343,10 +405,17 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
             logger.warning(f"[MediaParser] 发送限速提示失败: {e}")
 
     if not matches:
-        logger.debug(f"[MediaParser] 无可处理链接（未匹配/已用尽配额）: {text}")
+        logger.debug(f"[MediaParser] 无可处理链接（未匹配/已用尽配额）: text_length={len(text)}")
         return
 
+    failures: list[tuple[str, str]] = []
     for platform, resource_id, parser in matches:
+        if not permission_checker.check_platform(platform):
+            logger.debug(
+                f"[MediaParser] 平台未启用，跳过: platform={platform}, "
+                f"resource={_safe_resource_id(platform, resource_id)}"
+            )
+            continue
         try:
             messages_to_send = await build_messages_for_match(
                 platform=platform,
@@ -366,8 +435,20 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                     platform=platform,
                     resource_id=resource_id,
                 )
-        except Exception as e:
-            logger.error(f"[MediaParser] 解析失败 ({platform}/{resource_id}): {e}")
+            else:
+                failures.append((platform, _failure_reason(None)))
+        except Exception as exc:
+            failures.append((platform, _failure_reason(exc)))
+            logger.exception(
+                f"[MediaParser] 解析失败: platform={platform}, "
+                f"resource={_safe_resource_id(platform, resource_id)}, stage=parse"
+            )
+
+    if failures:
+        try:
+            await bot.send(event, _format_failure_notice(failures))
+        except Exception as exc:
+            logger.warning(f"[MediaParser] 发送失败汇总失败: error={type(exc).__name__}")
 
 
 async def collect_parsed_segments_from_messages(
@@ -384,6 +465,7 @@ async def collect_parsed_segments_from_messages(
 
     parsed_segments: list[MessageSegment] = []
     all_notices: list[str] = []
+    failures: list[tuple[str, str]] = []
     for message in messages:
         text = message.extract_plain_text()
         if not text:
@@ -401,20 +483,29 @@ async def collect_parsed_segments_from_messages(
         if not matches:
             continue
         for platform, resource_id, parser in matches:
+            if not permission_checker.check_platform(platform):
+                continue
             try:
-                parsed_segments.extend(
-                    await build_messages_for_match(
-                        platform=platform,
-                        resource_id=resource_id,
-                        parser=parser,
-                        config=config,
-                        permission_checker=permission_checker,
-                        card_generator=card_generator,
-                        need_translate=need_translate,
-                    )
+                result = await build_messages_for_match(
+                    platform=platform,
+                    resource_id=resource_id,
+                    parser=parser,
+                    config=config,
+                    permission_checker=permission_checker,
+                    card_generator=card_generator,
+                    need_translate=need_translate,
                 )
-            except Exception as e:
-                logger.error(f"[Relay] 解析失败 ({platform}/{resource_id}): {e}")
+                parsed_segments.extend(result)
+                if not result:
+                    failures.append((platform, _failure_reason(None)))
+            except Exception as exc:
+                failures.append((platform, _failure_reason(exc)))
+                logger.exception(
+                    f"[Relay] 解析失败: platform={platform}, "
+                    f"resource={_safe_resource_id(platform, resource_id)}, stage=parse"
+                )
+    if failures:
+        all_notices.append(_format_failure_notice(failures))
     return parsed_segments, all_notices
 
 
@@ -430,7 +521,10 @@ async def build_messages_for_match(
     from nonebot import logger
 
     if not permission_checker.check_platform(platform):
-        logger.debug(f"[MediaParser] 平台未启用，跳过: platform={platform}, resource_id={resource_id}")
+        logger.debug(
+            f"[MediaParser] 平台未启用，跳过: platform={platform}, "
+            f"resource={_safe_resource_id(platform, resource_id)}"
+        )
         return []
 
     media_info = await parser.parse(resource_id)
@@ -447,7 +541,9 @@ async def build_messages_for_match(
         config.media_parser_auto_translate_enabled
         and config.media_parser_translate_api_key
         and permission_checker.check_auto_translate_platform(platform)
-        and Translator.should_auto_translate(media_info, config.media_parser_auto_translate_min_chars)
+        and Translator.should_auto_translate(
+            media_info, config.media_parser_auto_translate_min_chars
+        )
     ):
         should_translate = True
         logger.debug(f"[MediaParser] 自动翻译触发 ({platform})")
@@ -456,17 +552,25 @@ async def build_messages_for_match(
         try:
             translator = Translator(config)
             media_info = await translator.translate_media_info(media_info)
-        except Exception as e:
-            logger.error(f"[MediaParser] 翻译失败 ({platform}): {e}")
+        except Exception:
+            logger.exception(
+                f"[MediaParser] 翻译失败: platform={platform}, "
+                f"resource={_safe_resource_id(platform, resource_id)}, stage=translate"
+            )
 
     messages_to_send: list[MessageSegment] = []
 
     if config.media_parser_send_card:
         try:
-            card_image = await card_generator.generate(media_info, preview_image_url=media_info.thumbnail)
+            card_image = await card_generator.generate(
+                media_info, preview_image_url=media_info.thumbnail
+            )
             messages_to_send.append(MessageSegment.image(card_image))
-        except Exception as e:
-            logger.error(f"[MediaParser] 卡片生成失败 ({platform}): {e}")
+        except Exception:
+            logger.exception(
+                f"[MediaParser] 卡片生成失败: platform={platform}, "
+                f"resource={_safe_resource_id(platform, resource_id)}, stage=card"
+            )
 
     if platform in ("ehentai", "jm") and media_info.title:
         title_text = media_info.title_jpn or media_info.title
@@ -479,11 +583,17 @@ async def build_messages_for_match(
                 msg_segment = await process_media_file(file, config)
                 if msg_segment:
                     messages_to_send.append(msg_segment)
-        except Exception as e:
-            logger.error(f"[MediaParser] 媒体下载失败 ({platform}): {e}")
+        except Exception:
+            logger.exception(
+                f"[MediaParser] 媒体下载失败: platform={platform}, "
+                f"resource={_safe_resource_id(platform, resource_id)}, stage=media"
+            )
 
     if not messages_to_send:
-        logger.warning(f"[MediaParser] 无可发送消息: platform={platform}, resource_id={resource_id}")
+        logger.warning(
+            f"[MediaParser] 无可发送消息: platform={platform}, "
+            f"resource={_safe_resource_id(platform, resource_id)}"
+        )
 
     return messages_to_send
 

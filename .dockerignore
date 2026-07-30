@@ -30,8 +30,14 @@ docker-compose*.yml
 # 测试
 tests/
 .pytest_cache/
+.ruff_cache/
 .coverage
 htmlcov/
+
+# 运行数据与日志
+data/
+gocq/
+logs/
 
 # 其他
 *.md

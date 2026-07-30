@@ -1,0 +1,43 @@
+import pytest
+
+from nonebot_plugin_media_parser.config import MediaParserConfig
+from nonebot_plugin_media_parser.core.permission import PermissionChecker
+from nonebot_plugin_media_parser.core.rate_limit import RateLimiter
+
+
+def test_code_defaults_match_documented_translation_defaults():
+    config = MediaParserConfig()
+    assert config.media_parser_translate_ehentai is True
+    assert config.media_parser_translate_jm is True
+    assert config.media_parser_auto_translate_pixiv is True
+    assert config.media_parser_auto_translate_ehentai is True
+    assert config.media_parser_auto_translate_jm is True
+
+
+def test_platform_permissions_preserve_existing_defaults():
+    checker = PermissionChecker(MediaParserConfig())
+    assert checker.check_platform("twitter") is True
+    assert checker.check_platform("pixiv") is True
+    assert checker.check_platform("nga") is True
+    assert checker.check_platform("magnet") is True
+    assert checker.check_platform("ehentai") is False
+    assert checker.check_platform("jm") is False
+
+
+@pytest.mark.asyncio
+async def test_rate_limiter_counts_before_any_parse_result(tmp_path):
+    config = MediaParserConfig(
+        media_parser_rate_limit_db_path=str(tmp_path / "rate.db"),
+        media_parser_rate_limit_hourly=2,
+        media_parser_rate_limit_daily=10,
+    )
+    limiter = RateLimiter(config)
+    await limiter.setup()
+    try:
+        first = await limiter.check_and_count(10001, 2)
+        second = await limiter.check_and_count(10001, 1)
+        assert first.allowed == 2
+        assert second.allowed == 0
+        assert second.hit == "hourly"
+    finally:
+        await limiter.aclose()

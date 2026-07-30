@@ -4,7 +4,9 @@
 使用 nonebot-plugin-htmlrender 生成预览卡片
 """
 
+import asyncio
 import re
+import uuid
 from datetime import datetime
 from pathlib import Path
 
@@ -15,6 +17,16 @@ from ..models.media import MediaInfo
 
 require("nonebot_plugin_htmlrender")
 from nonebot_plugin_htmlrender import template_to_pic  # noqa: E402
+
+try:
+    from nonebot_plugin_htmlrender import RenderBackend, plugin_config  # noqa: E402
+except ImportError:
+    # htmlrender < 0.7 会自行选择 Playwright，无需设置后端。
+    pass
+else:
+    if plugin_config.render_backend is None:
+        plugin_config.render_backend = RenderBackend.PLAYWRIGHT
+        logger.info("[CardGenerator] htmlrender 未配置后端，默认使用 Playwright")
 
 # 补充字体：覆盖系统字体缺失的 Unicode 区块，从 jsDelivr 按需下载
 _SUPPLEMENT_FONTS: dict[str, str] = {
@@ -57,6 +69,7 @@ class CardGenerator:
     }
 
     _fonts_ready: bool = False  # 类级标志，只需成功下载一次
+    _fonts_lock: asyncio.Lock | None = None
 
     def __init__(self):
         # 模板目录
@@ -74,29 +87,59 @@ class CardGenerator:
         """返回字体目录（data/fonts/，适合 Docker 持久化挂载）"""
         return Path.cwd() / "data" / "fonts"
 
+    @staticmethod
+    def _is_valid_woff2(path: Path) -> bool:
+        try:
+            if not path.is_file() or path.stat().st_size <= 4:
+                return False
+            with path.open("rb") as font_file:
+                return font_file.read(4) == b"wOF2"
+        except OSError:
+            return False
+
     async def _ensure_fonts(self) -> None:
-        """确保补充字体文件存在，缺失时自动从 jsDelivr 下载（一次性）"""
+        """确保补充字体文件存在，下载成功后原子替换。"""
         if CardGenerator._fonts_ready:
             return
-        font_dir = self._get_font_dir()
-        font_dir.mkdir(parents=True, exist_ok=True)
-        missing = {
-            name: url
-            for name, url in _SUPPLEMENT_FONTS.items()
-            if not (font_dir / name).exists()
-        }
-        if missing:
-            logger.info(f"[CardGenerator] 下载缺失字体: {list(missing)}")
-            async with httpx.AsyncClient(timeout=60) as client:
-                for name, url in missing.items():
-                    try:
-                        resp = await client.get(url, follow_redirects=True)
-                        resp.raise_for_status()
-                        (font_dir / name).write_bytes(resp.content)
-                        logger.info(f"[CardGenerator] 字体下载完成: {name}")
-                    except Exception as e:
-                        logger.warning(f"[CardGenerator] 字体下载失败 {name}: {e}")
-        CardGenerator._fonts_ready = True
+        if CardGenerator._fonts_lock is None:
+            CardGenerator._fonts_lock = asyncio.Lock()
+
+        async with CardGenerator._fonts_lock:
+            if CardGenerator._fonts_ready:
+                return
+
+            font_dir = self._get_font_dir()
+            font_dir.mkdir(parents=True, exist_ok=True)
+            missing = {
+                name: url
+                for name, url in _SUPPLEMENT_FONTS.items()
+                if not self._is_valid_woff2(font_dir / name)
+            }
+            if missing:
+                logger.info(f"[CardGenerator] 下载缺失或损坏字体: {list(missing)}")
+                async with httpx.AsyncClient(timeout=60) as client:
+                    for name, url in missing.items():
+                        target = font_dir / name
+                        temporary = font_dir / f".{name}.{uuid.uuid4().hex}.tmp"
+                        try:
+                            response = await client.get(url, follow_redirects=True)
+                            response.raise_for_status()
+                            temporary.write_bytes(response.content)
+                            if not self._is_valid_woff2(temporary):
+                                raise ValueError("下载内容不是有效的 WOFF2 字体")
+                            temporary.replace(target)
+                            logger.info(f"[CardGenerator] 字体下载完成: {name}")
+                        except Exception as exc:
+                            logger.warning(
+                                f"[CardGenerator] 字体下载失败: name={name}, "
+                                f"error={type(exc).__name__}"
+                            )
+                        finally:
+                            temporary.unlink(missing_ok=True)
+
+            CardGenerator._fonts_ready = all(
+                self._is_valid_woff2(font_dir / name) for name in _SUPPLEMENT_FONTS
+            )
 
     def _build_fonts_css(self) -> str:
         """生成 @font-face CSS，使用 data/fonts/ 下文件的绝对路径"""
@@ -104,7 +147,7 @@ class CardGenerator:
         parts = []
         for family, filename in self._FONT_CSS_FAMILIES.items():
             font_file = font_dir / filename
-            if not font_file.exists():
+            if not self._is_valid_woff2(font_file):
                 continue
             weight = "100 900" if "SourceHan" in filename else "normal"
             parts.append(
@@ -114,9 +157,7 @@ class CardGenerator:
             )
         return "\n".join(parts)
 
-    async def generate(
-        self, media_info: MediaInfo, preview_image_url: str | None = None
-    ) -> bytes:
+    async def generate(self, media_info: MediaInfo, preview_image_url: str | None = None) -> bytes:
         """
         生成预览卡片图片
 
@@ -144,12 +185,8 @@ class CardGenerator:
     ) -> bytes:
         """生成通用预览卡片"""
         template_data = {
-            "platform": self.PLATFORM_NAMES.get(
-                media_info.platform, media_info.platform.upper()
-            ),
-            "platform_color": self.PLATFORM_COLORS.get(
-                media_info.platform, "#666666"
-            ),
+            "platform": self.PLATFORM_NAMES.get(media_info.platform, media_info.platform.upper()),
+            "platform_color": self.PLATFORM_COLORS.get(media_info.platform, "#666666"),
             "title": media_info.title_jpn or media_info.title,
             "author": media_info.author,
             "description": self._highlight_text(media_info.description),
@@ -300,6 +337,7 @@ class CardGenerator:
             dt = datetime.strptime(date_str, "%a %b %d %H:%M:%S %z %Y")
             # 转为东八区
             from datetime import timedelta, timezone
+
             dt_cst = dt.astimezone(timezone(timedelta(hours=8)))
             return (
                 f"{dt_cst.year}年{dt_cst.month}月{dt_cst.day}日 "
@@ -332,6 +370,7 @@ class CardGenerator:
 
         # 先转义 HTML 特殊字符（防止 XSS），保留已有的换行
         import html
+
         text = html.escape(text)
 
         # URL → 蓝色 span
@@ -354,4 +393,3 @@ class CardGenerator:
         )
 
         return text
-

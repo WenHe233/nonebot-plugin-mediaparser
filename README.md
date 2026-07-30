@@ -30,7 +30,7 @@
    # 在你的 bot 项目根目录下
    git clone https://gitea.wen-he.icu:65000/Wen_He/nonebot-plugin-mediaparser
    cd nonebot-plugin-media-parser
-   pip install -e .
+   pip install .
    ```
 
 2. **加载插件**：
@@ -64,6 +64,15 @@
    ```bash
    docker compose up -d --build
    ```
+
+4. **查看日志**：
+   ```bash
+   docker compose logs -f nonebot
+   ```
+
+普通安装方式下，插件使用 NoneBot 的统一日志输出；日志文件与轮转策略由 Bot
+项目自身的 Loguru/NoneBot 配置管理。解析完全失败时，聊天中只返回简短原因，
+详细的失败阶段和异常堆栈记录在统一日志中。
 
 ## 配置
 
@@ -106,9 +115,9 @@ MEDIA_PARSER_NGA_COOKIES=
 MEDIA_PARSER_TRANSLATE_ENABLED=false
 MEDIA_PARSER_TRANSLATE_TWITTER=true
 MEDIA_PARSER_TRANSLATE_PIXIV=true
-MEDIA_PARSER_TRANSLATE_EHENTAI=false
+MEDIA_PARSER_TRANSLATE_EHENTAI=true
 MEDIA_PARSER_TRANSLATE_NGA=false
-MEDIA_PARSER_TRANSLATE_JM=false
+MEDIA_PARSER_TRANSLATE_JM=true
 MEDIA_PARSER_TRANSLATE_API_BASE=https://api.openai.com/v1
 MEDIA_PARSER_TRANSLATE_API_KEY=
 MEDIA_PARSER_TRANSLATE_MODEL=gpt-4o-mini
@@ -117,10 +126,10 @@ MEDIA_PARSER_TRANSLATE_TARGET_LANG=简体中文
 # 自动翻译设置
 MEDIA_PARSER_AUTO_TRANSLATE_ENABLED=false
 MEDIA_PARSER_AUTO_TRANSLATE_TWITTER=true
-MEDIA_PARSER_AUTO_TRANSLATE_PIXIV=false
-MEDIA_PARSER_AUTO_TRANSLATE_EHENTAI=false
+MEDIA_PARSER_AUTO_TRANSLATE_PIXIV=true
+MEDIA_PARSER_AUTO_TRANSLATE_EHENTAI=true
 MEDIA_PARSER_AUTO_TRANSLATE_NGA=false
-MEDIA_PARSER_AUTO_TRANSLATE_JM=false
+MEDIA_PARSER_AUTO_TRANSLATE_JM=true
 MEDIA_PARSER_AUTO_TRANSLATE_MIN_CHARS=20
 
 # Magnet 解析（whatslink.info）

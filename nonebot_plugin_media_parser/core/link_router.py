@@ -29,17 +29,21 @@ class LinkRouter:
             re.compile(r"(?:https?://)?e[x-]?hentai\.org/g/(\d+)/([a-f0-9]+)"),
         ],
         "nga": [
-            re.compile(r"(?:https?://)?bbs\.nga\.cn/read\.php\?tid=(\d+)"),
-            re.compile(r"(?:https?://)?ngabbs\.com/read\.php\?tid=(\d+)"),
-            re.compile(r"(?:https?://)?nga\.178\.com/read\.php\?tid=(\d+)"),
+            re.compile(
+                r"(?:https?://)?(?:bbs\.nga\.cn|ngabbs\.com|nga\.178\.com)"
+                r"/read\.php\?(?:[^&\s#]+=[^&\s#]*&)*tid=(\d+)(?:[&#][^\s]*)?"
+            ),
         ],
         "jm": [
             re.compile(r"\bjm(\d+)\b", re.IGNORECASE),
             re.compile(r"(?:https?://)?(?:18comic|jmcomic)\.[^\s/]+/album/(\d+)", re.IGNORECASE),
         ],
         "magnet": [
-            # 捕获整个 magnet URI（不含空白），作为 resource_id 直接传给 API
-            re.compile(r"(magnet:\?[^\s]+)", re.IGNORECASE),
+            # 中文标点直接结束 URI；ASCII 标点在匹配后仅从尾部剥离
+            re.compile(
+                r"(magnet:\?[^\s，。；！？、：）】》」』”’]+)",
+                re.IGNORECASE,
+            ),
         ],
     }
 
@@ -89,6 +93,10 @@ class LinkRouter:
                         # 提取资源 ID（可能是单个或多个分组）
                         groups = match.groups()
                         resource_id = "/".join(g for g in groups if g)
+                        if platform == "magnet":
+                            resource_id = resource_id.rstrip(
+                                ",.;!?，。；！？、：)]}）】》」』\"'”’"
+                            )
                         results.append((platform, resource_id, parser_cls()))
 
         return results
