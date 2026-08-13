@@ -60,6 +60,16 @@
    # 编辑 .env 填入必要的配置（如 Cookies）
    ```
 
+   国内网络构建时可在 `.env` 中启用镜像源：
+
+   ```env
+   MEDIA_PARSER_BUILD_USE_CN_MIRROR=true
+   ```
+
+   该开关会同时切换 Debian APT、PyPI 与 Playwright 浏览器下载源；对应地址可通过
+   `MEDIA_PARSER_BUILD_APT_MIRROR`、`MEDIA_PARSER_BUILD_PYPI_INDEX_URL` 和
+   `MEDIA_PARSER_BUILD_PLAYWRIGHT_DOWNLOAD_HOST` 单独覆盖。关闭开关则使用官方源。
+
 3. **启动**：
    ```bash
    docker compose up -d --build

@@ -1,7 +1,13 @@
 services:
   # Nonebot 机器人服务
   nonebot:
-    build: .
+    build:
+      context: .
+      args:
+        USE_CN_MIRROR: ${MEDIA_PARSER_BUILD_USE_CN_MIRROR:-false}
+        CN_APT_MIRROR: ${MEDIA_PARSER_BUILD_APT_MIRROR:-mirrors.ustc.edu.cn}
+        CN_PYPI_INDEX_URL: ${MEDIA_PARSER_BUILD_PYPI_INDEX_URL:-https://mirrors.ustc.edu.cn/pypi/simple}
+        CN_PLAYWRIGHT_DOWNLOAD_HOST: ${MEDIA_PARSER_BUILD_PLAYWRIGHT_DOWNLOAD_HOST:-https://npmmirror.com/mirrors/playwright}
     container_name: nonebot-media-parser
     restart: unless-stopped
     environment:
