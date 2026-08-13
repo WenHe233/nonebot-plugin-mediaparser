@@ -9,8 +9,11 @@ import asyncio
 import base64
 import html
 import io
+import ipaddress
 import json
 import re
+import socket
+from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -22,16 +25,40 @@ from ..models.media import MediaFile, MediaInfo
 from .base import BaseParser
 
 
+@dataclass(frozen=True)
+class _FetchedImage:
+    data: bytes
+    mime_type: str
+    extension: str
+
+    @property
+    def data_uri(self) -> str:
+        encoded = base64.b64encode(self.data).decode("ascii")
+        return f"data:{self.mime_type};base64,{encoded}"
+
+
 class NgaParser(BaseParser):
     """NGA 论坛解析器"""
 
     platform = "nga"
     API_BASE = "https://ngabbs.com"
-    ATTACH_BASE = "https://img.nga.178.com/attachments"
-    SMILE_BASE = "https://img4.nga.178.com/ngabbs/post/smile/"
+    ATTACH_BASE = "https://img.nga.cn/attachments"
+    SMILE_BASE = "https://img4.nga.cn/ngabbs/post/smile/"
     AVATAR_MAX_BYTES = 2 * 1024 * 1024
-    AVATAR_MAX_REDIRECTS = 5
-    NGA_HOST_SUFFIXES = ("nga.cn", "ngabbs.com", "178.com")
+    IMAGE_MAX_BYTES = 50 * 1024 * 1024
+    IMAGE_TOTAL_MAX_BYTES = 200 * 1024 * 1024
+    IMAGE_MAX_REDIRECTS = 5
+    IMAGE_CONCURRENCY = 4
+    API_HOSTS = frozenset({"ngabbs.com", "bbs.nga.cn", "nga.178.com"})
+    ATTACHMENT_HOSTS = frozenset({"img.nga.cn", "img.nga.178.com"})
+    RESOURCE_HOSTS = frozenset({"img4.nga.cn", "img4.nga.178.com"})
+    NGA_IMAGE_HOSTS = ATTACHMENT_HOSTS | RESOURCE_HOSTS
+    NGA_COOKIE_HOSTS = API_HOSTS | NGA_IMAGE_HOSTS
+
+    def __init__(self) -> None:
+        self._image_cache: dict[str, _FetchedImage | None] = {}
+        self._image_total_bytes = 0
+        self._image_total_lock = asyncio.Lock()
 
     # 完整浏览器请求头（NGA 对请求头校验严格）
     HEADERS = {
@@ -335,15 +362,43 @@ class NgaParser(BaseParser):
     # [img] 标签正则
     _IMG_PATTERN = re.compile(r"\[img\](.*?)\[/img\]", re.IGNORECASE)
 
-    def _resolve_img_url(self, src: str) -> str:
+    def _resolve_img_url(self, src: str, attachment_base: str | None = None) -> str:
         """将 NGA 图片路径转为完整 URL"""
         src = src.strip()
+        base = (attachment_base or self.ATTACH_BASE).rstrip("/")
         if src.startswith("./"):
-            return f"{self.ATTACH_BASE}/{src[2:]}"
-        elif src.startswith("http"):
+            return f"{base}/{src[2:].lstrip('/')}"
+        elif src.startswith("//"):
+            return f"https:{src}"
+        elif src.startswith(("http://", "https://")):
             return src
         else:
-            return f"{self.ATTACH_BASE}/{src}"
+            return f"{base}/{src.lstrip('/')}"
+
+    @classmethod
+    def _attachment_base_from_response(cls, inner: dict) -> str:
+        global_data = inner.get("__GLOBAL")
+        raw_base = global_data.get("_ATTACH_BASE_VIEW") if isinstance(global_data, dict) else None
+        if not isinstance(raw_base, str) or not raw_base.strip():
+            return cls.ATTACH_BASE
+
+        value = html.unescape(raw_base).strip().rstrip("/")
+        if value.startswith("//"):
+            value = f"https:{value}"
+        elif not value.startswith(("http://", "https://")):
+            value = f"https://{value.lstrip('/')}"
+
+        parsed = urlparse(value)
+        hostname = (parsed.hostname or "").lower().rstrip(".")
+        if parsed.scheme not in {"http", "https"} or hostname not in cls.ATTACHMENT_HOSTS:
+            logger.warning("[NgaParser] API 返回了不受信任的附件基址，使用默认值")
+            return cls.ATTACH_BASE
+
+        path = parsed.path.rstrip("/") or "/attachments"
+        if path != "/attachments" and not path.startswith("/attachments/"):
+            logger.warning("[NgaParser] API 返回的附件路径无效，使用默认值")
+            return cls.ATTACH_BASE
+        return f"https://{hostname}{path}"
 
     @classmethod
     def _smiley_repl(cls, match: re.Match) -> str:
@@ -374,7 +429,7 @@ class NgaParser(BaseParser):
             return color
         return "#e0e0e0"
 
-    def _content_to_html(self, content: str) -> str:
+    def _content_to_html(self, content: str, attachment_base: str | None = None) -> str:
         """将 NGA 内容（HTML + BBCode 混合）转为 HTML"""
         if not content:
             return ""
@@ -395,7 +450,7 @@ class NgaParser(BaseParser):
 
         # 4. [img] → <img class="nga-inline-img">
         def _img_repl(m: re.Match) -> str:
-            src = self._resolve_img_url(m.group(1).strip())
+            src = self._resolve_img_url(m.group(1).strip(), attachment_base)
             return f'<img class="nga-inline-img" src="{src}">'
 
         text = re.sub(r"\[img\](.*?)\[/img\]", _img_repl, text, flags=re.IGNORECASE)
@@ -611,11 +666,7 @@ class NgaParser(BaseParser):
     def _is_nga_host(cls, hostname: str | None) -> bool:
         if not hostname:
             return False
-        hostname = hostname.lower().rstrip(".")
-        return any(
-            hostname == suffix or hostname.endswith(f".{suffix}")
-            for suffix in cls.NGA_HOST_SUFFIXES
-        )
+        return hostname.lower().rstrip(".") in cls.NGA_COOKIE_HOSTS
 
     @classmethod
     def _normalize_avatar_url(cls, raw_url: object, base_url: str | None = None) -> str | None:
@@ -634,9 +685,189 @@ class NgaParser(BaseParser):
         if parsed.scheme == "http" and cls._is_nga_host(parsed.hostname):
             value = parsed._replace(scheme="https").geturl()
             parsed = urlparse(value)
-        if parsed.scheme != "https" or not parsed.hostname:
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+        ):
             return None
         return value
+
+    @staticmethod
+    async def _is_public_host(hostname: str) -> bool:
+        try:
+            address = ipaddress.ip_address(hostname)
+        except ValueError:
+            try:
+                infos = await asyncio.to_thread(
+                    socket.getaddrinfo,
+                    hostname,
+                    None,
+                    type=socket.SOCK_STREAM,
+                )
+            except OSError:
+                return False
+            addresses = {info[4][0] for info in infos}
+            if not addresses:
+                return False
+            try:
+                return all(ipaddress.ip_address(item).is_global for item in addresses)
+            except ValueError:
+                return False
+        return address.is_global
+
+    @classmethod
+    async def _validate_fetch_url(cls, raw_url: str) -> str | None:
+        try:
+            parsed = urlparse(raw_url)
+            port = parsed.port
+        except ValueError:
+            return None
+        hostname = (parsed.hostname or "").lower().rstrip(".")
+        if not hostname or parsed.username is not None or parsed.password is not None:
+            return None
+        if parsed.scheme == "http":
+            if hostname not in cls.NGA_IMAGE_HOSTS or port not in (None, 80):
+                return None
+        elif parsed.scheme == "https":
+            if port not in (None, 443):
+                return None
+            if hostname not in cls.NGA_COOKIE_HOSTS and not await cls._is_public_host(hostname):
+                return None
+        else:
+            return None
+        return parsed._replace(fragment="").geturl()
+
+    @classmethod
+    def _image_candidates(cls, raw_url: str) -> list[str]:
+        parsed = urlparse(raw_url)
+        hostname = (parsed.hostname or "").lower().rstrip(".")
+        if hostname not in cls.NGA_IMAGE_HOSTS:
+            return [raw_url]
+        secure = parsed._replace(scheme="https", netloc=hostname).geturl()
+        insecure = parsed._replace(scheme="http", netloc=hostname).geturl()
+        return [secure, insecure]
+
+    @classmethod
+    def _image_headers(cls, url: str, cookie: str | None) -> dict[str, str]:
+        parsed = urlparse(url)
+        hostname = (parsed.hostname or "").lower().rstrip(".")
+        headers = {
+            "User-Agent": cls.HEADERS["User-Agent"],
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            "Accept-Language": cls.HEADERS["Accept-Language"],
+        }
+        if hostname in cls.NGA_COOKIE_HOSTS:
+            headers["Referer"] = "https://bbs.nga.cn/"
+            # HTTP 回退绝不携带 Cookie。
+            if parsed.scheme == "https" and cookie:
+                headers["Cookie"] = cookie
+        return headers
+
+    @staticmethod
+    def _image_metadata(data: bytes) -> tuple[str, str] | None:
+        try:
+            with Image.open(io.BytesIO(data)) as image:
+                image_format = image.format
+                image.verify()
+        except (UnidentifiedImageError, OSError, ValueError):
+            return None
+        if not image_format:
+            return None
+        mime_type = Image.MIME.get(image_format)
+        extension = {
+            "JPEG": "jpg",
+            "PNG": "png",
+            "GIF": "gif",
+            "WEBP": "webp",
+            "BMP": "bmp",
+        }.get(image_format.upper())
+        if not mime_type or not extension:
+            return None
+        return mime_type, extension
+
+    async def _fetch_image(
+        self,
+        image_url: str | None,
+        cookie: str | None,
+        timeout: int,
+        proxy: str | None = None,
+        *,
+        max_bytes: int | None = None,
+    ) -> _FetchedImage | None:
+        if not image_url:
+            return None
+        normalized = self._normalize_avatar_url(image_url)
+        if not normalized:
+            return None
+        cached = self._image_cache.get(normalized)
+        if normalized in self._image_cache:
+            return cached
+
+        limit = max_bytes or self.IMAGE_MAX_BYTES
+        last_error: Exception | None = None
+        async with httpx.AsyncClient(
+            timeout=timeout,
+            proxy=proxy if proxy else None,
+            follow_redirects=False,
+        ) as client:
+            for candidate in self._image_candidates(normalized):
+                current_url = candidate
+                try:
+                    for _ in range(self.IMAGE_MAX_REDIRECTS + 1):
+                        current_url = await self._validate_fetch_url(current_url) or ""
+                        if not current_url:
+                            raise ValueError("图片 URL 不安全")
+                        headers = self._image_headers(current_url, cookie)
+                        async with client.stream("GET", current_url, headers=headers) as response:
+                            if response.is_redirect:
+                                location = response.headers.get("location")
+                                if not location:
+                                    raise ValueError("图片重定向缺少 Location")
+                                current_url = urljoin(current_url, location)
+                                continue
+
+                            response.raise_for_status()
+                            content_length = response.headers.get("content-length")
+                            if content_length:
+                                try:
+                                    declared_size = int(content_length)
+                                except ValueError:
+                                    declared_size = 0
+                                if declared_size > limit:
+                                    raise ValueError("图片超过单图大小限制")
+
+                            chunks: list[bytes] = []
+                            size = 0
+                            async for chunk in response.aiter_bytes():
+                                size += len(chunk)
+                                if size > limit:
+                                    raise ValueError("图片超过单图大小限制")
+                                chunks.append(chunk)
+                        data = b"".join(chunks)
+                        metadata = self._image_metadata(data)
+                        if metadata is None:
+                            raise ValueError("响应内容不是支持的图片")
+                        mime_type, extension = metadata
+                        fetched = _FetchedImage(data, mime_type, extension)
+                        async with self._image_total_lock:
+                            if self._image_total_bytes + len(data) > self.IMAGE_TOTAL_MAX_BYTES:
+                                raise ValueError("帖子图片超过总大小限制")
+                            self._image_total_bytes += len(data)
+                        self._image_cache[normalized] = fetched
+                        return fetched
+                    raise ValueError("图片重定向次数过多")
+                except (httpx.HTTPError, OSError, ValueError) as exc:
+                    last_error = exc
+                    continue
+
+        host = urlparse(normalized).hostname or "unknown"
+        logger.warning(
+            f"[NgaParser] 图片预取失败: host={host}, error={type(last_error).__name__}"
+        )
+        self._image_cache[normalized] = None
+        return None
 
     @classmethod
     async def _fetch_avatar_data_uri(
@@ -644,80 +875,34 @@ class NgaParser(BaseParser):
         avatar_url: str | None,
         cookie: str | None,
         timeout: int,
+        proxy: str | None = None,
     ) -> str | None:
         """预取头像，避免 Chromium 缺失 NGA 请求上下文。"""
-        current_url = cls._normalize_avatar_url(avatar_url)
-        if not current_url:
-            return None
+        parser = cls()
+        fetched = await parser._fetch_image(
+            cls._normalize_avatar_url(avatar_url),
+            cookie,
+            timeout,
+            proxy,
+            max_bytes=cls.AVATAR_MAX_BYTES,
+        )
+        return fetched.data_uri if fetched else None
 
-        base_headers = {
-            "User-Agent": cls.HEADERS["User-Agent"],
-            "Accept": "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8",
-        }
-        async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
-            for _ in range(cls.AVATAR_MAX_REDIRECTS + 1):
-                parsed = urlparse(current_url)
-                headers = dict(base_headers)
-                if cls._is_nga_host(parsed.hostname):
-                    headers["Referer"] = "https://ngabbs.com/"
-                    if cookie:
-                        headers["Cookie"] = cookie
-
-                async with client.stream("GET", current_url, headers=headers) as response:
-                    if response.is_redirect:
-                        location = response.headers.get("location")
-                        next_url = cls._normalize_avatar_url(
-                            urljoin(current_url, location) if location else None
-                        )
-                        if not next_url:
-                            return None
-                        current_url = next_url
-                        continue
-
-                    response.raise_for_status()
-                    content_type = response.headers.get("content-type", "")
-                    if not content_type.lower().startswith("image/"):
-                        return None
-
-                    content_length = response.headers.get("content-length")
-                    if content_length:
-                        try:
-                            if int(content_length) > cls.AVATAR_MAX_BYTES:
-                                return None
-                        except ValueError:
-                            pass
-
-                    chunks: list[bytes] = []
-                    size = 0
-                    async for chunk in response.aiter_bytes():
-                        size += len(chunk)
-                        if size > cls.AVATAR_MAX_BYTES:
-                            return None
-                        chunks.append(chunk)
-
-                data = b"".join(chunks)
-                try:
-                    with Image.open(io.BytesIO(data)) as image:
-                        image.verify()
-                        mime_type = Image.MIME.get(image.format)
-                except (UnidentifiedImageError, OSError, ValueError):
-                    return None
-                if not mime_type:
-                    return None
-                encoded = base64.b64encode(data).decode("ascii")
-                return f"data:{mime_type};base64,{encoded}"
-
-        return None
-
-    def _extract_images(self, post: dict) -> list[dict]:
+    def _extract_images(self, post: dict, attachment_base: str | None = None) -> list[dict]:
         """从帖子中提取图片附件"""
         images = []
         attachs = post.get("attachs", {})
+        if not isinstance(attachs, dict):
+            return images
 
-        for key in sorted(attachs.keys(), key=lambda x: int(x) if x.isdigit() else 0):
+        for key in sorted(attachs.keys(), key=lambda x: int(x) if str(x).isdigit() else 0):
             attach = attachs[key]
-            if attach.get("type") == "img" and attach.get("attachurl"):
-                url = f"{self.ATTACH_BASE}/{attach['attachurl']}"
+            if isinstance(attach, dict) and attach.get("type") == "img" and attach.get("attachurl"):
+                url = self._resolve_img_url(str(attach["attachurl"]), attachment_base)
+                hostname = (urlparse(url).hostname or "").lower().rstrip(".")
+                if hostname not in self.ATTACHMENT_HOSTS:
+                    logger.warning("[NgaParser] 忽略不受信任的附件地址")
+                    continue
                 images.append(
                     {
                         "url": url,
@@ -727,6 +912,87 @@ class NgaParser(BaseParser):
                 )
 
         return images
+
+    @staticmethod
+    def _merge_cookie_header(*sources: object) -> str | None:
+        cookies: dict[str, str] = {}
+        for source in sources:
+            if isinstance(source, str):
+                parts = source.split(";")
+            elif isinstance(source, dict):
+                parts = [f"{key}={value}" for key, value in source.items()]
+            else:
+                continue
+            for part in parts:
+                name, separator, value = part.strip().partition("=")
+                if separator and re.fullmatch(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+", name):
+                    cookies[name] = value
+        if not cookies:
+            return None
+        return "; ".join(f"{name}={value}" for name, value in cookies.items())
+
+    @staticmethod
+    def _guest_challenge_cookie(text: str) -> str | None:
+        if "访客不能直接访问" not in text:
+            return None
+        match = re.search(r"guestJs=([^;'\s]+)", text)
+        return match.group(1) if match else None
+
+    async def _request_api(
+        self,
+        client: httpx.AsyncClient,
+        url: str,
+        cookie_header: str | None,
+    ) -> httpx.Response:
+        current_url = url
+        for _ in range(self.IMAGE_MAX_REDIRECTS + 1):
+            parsed = urlparse(current_url)
+            hostname = (parsed.hostname or "").lower().rstrip(".")
+            if parsed.scheme != "https" or hostname not in self.API_HOSTS:
+                raise ValueError("NGA API 重定向目标不安全")
+            headers = dict(self.HEADERS)
+            if cookie_header:
+                headers["Cookie"] = cookie_header
+            response = await client.get(current_url, headers=headers)
+            if not response.is_redirect:
+                return response
+            location = response.headers.get("location")
+            if not location:
+                raise ValueError("NGA API 重定向缺少 Location")
+            current_url = urljoin(current_url, location)
+        raise ValueError("NGA API 重定向次数过多")
+
+    async def _prefetch_images(
+        self,
+        image_urls: list[str],
+        cookie: str | None,
+        timeout: int,
+        proxy: str | None,
+    ) -> None:
+        unique_urls = list(dict.fromkeys(url for url in image_urls if url))
+        semaphore = asyncio.Semaphore(self.IMAGE_CONCURRENCY)
+
+        async def fetch(url: str) -> None:
+            async with semaphore:
+                await self._fetch_image(url, cookie, timeout, proxy)
+
+        await asyncio.gather(*(fetch(url) for url in unique_urls))
+
+    def _inline_fetched_images(self, content: str) -> str:
+        pattern = re.compile(
+            r'<img class="nga-(?:smiley|inline-img)" src="([^"]+)"[^>]*>',
+            re.IGNORECASE,
+        )
+
+        def replace(match: re.Match) -> str:
+            normalized = self._normalize_avatar_url(match.group(1))
+            fetched = self._image_cache.get(normalized or "")
+            if not fetched:
+                return '<span class="nga-image-placeholder">图片加载失败</span>'
+            class_name = "nga-smiley" if "nga-smiley" in match.group(0) else "nga-inline-img"
+            return f'<img class="{class_name}" src="{fetched.data_uri}" alt="">'
+
+        return pattern.sub(replace, content)
 
     async def parse(self, resource_id: str) -> MediaInfo:
         """
@@ -740,12 +1006,9 @@ class NgaParser(BaseParser):
         """
         config = get_config()
         timeout = config.media_parser_timeout
-
-        headers = dict(self.HEADERS)
-        if config.media_parser_nga_cookies:
-            headers["Cookie"] = config.media_parser_nga_cookies
-        else:
-            logger.warning("[NgaParser] 未配置 NGA Cookies，API 访问可能被拒绝（403）")
+        proxy = getattr(config, "media_parser_proxy", None)
+        configured_cookie = config.media_parser_nga_cookies
+        cookie_header = configured_cookie
 
         url = f"{self.API_BASE}/read.php?tid={resource_id}&page=1&ppp=1&lite=js&v2"
         last_error: Exception | None = None
@@ -753,17 +1016,28 @@ class NgaParser(BaseParser):
         thread: dict = {}
         users: dict = {}
         first_post: dict = {}
+        guest_challenge_used = False
 
         async with httpx.AsyncClient(
             timeout=timeout,
-            headers=headers,
-            follow_redirects=True,
+            proxy=proxy if proxy else None,
+            follow_redirects=False,
         ) as client:
             for attempt in range(2):
                 try:
-                    response = await client.get(url)
-                    response.raise_for_status()
+                    response = await self._request_api(client, url, cookie_header)
                     raw_text = response.content.decode("gbk", errors="replace")
+                    challenge = self._guest_challenge_cookie(raw_text)
+                    if response.status_code == 403 and challenge and not guest_challenge_used:
+                        guest_challenge_used = True
+                        cookie_header = self._merge_cookie_header(
+                            configured_cookie,
+                            dict(response.cookies.items()),
+                            {"guestJs": challenge},
+                        )
+                        response = await self._request_api(client, url, cookie_header)
+                        raw_text = response.content.decode("gbk", errors="replace")
+                    response.raise_for_status()
                     candidate = self._parse_response(raw_text)
                     thread, users, first_post = self._required_response_parts(candidate)
                     data = candidate
@@ -817,17 +1091,6 @@ class NgaParser(BaseParser):
         )
         raw_avatar = user.get("avatar") or thread.get("avatar") or first_post.get("avatar") or ""
         avatar_url = self._normalize_avatar_url(raw_avatar, f"{self.API_BASE}/")
-        try:
-            author_avatar = await self._fetch_avatar_data_uri(
-                avatar_url,
-                config.media_parser_nga_cookies,
-                timeout,
-            )
-        except Exception as exc:
-            logger.warning(
-                f"[NgaParser] 头像预取失败: tid={resource_id}, error={type(exc).__name__}"
-            )
-            author_avatar = None
 
         forum_info = inner.get("__F", {})
         forum_name = forum_info.get("name", "")
@@ -835,9 +1098,37 @@ class NgaParser(BaseParser):
         raw_content = first_post.get("content", "")
         post_date = str(first_post.get("postdate", "") or "")
 
-        html_content = self._content_to_html(raw_content)
+        attachment_base = self._attachment_base_from_response(inner)
+        html_content = self._content_to_html(raw_content, attachment_base)
+        media_urls = self._extract_images(first_post, attachment_base)
+        content_image_urls = re.findall(
+            r'<img class="nga-(?:smiley|inline-img)" src="([^"]+)"',
+            html_content,
+            flags=re.IGNORECASE,
+        )
+        await self._prefetch_images(
+            content_image_urls + [str(media.get("url", "")) for media in media_urls],
+            configured_cookie,
+            timeout,
+            proxy,
+        )
+        html_content = self._inline_fetched_images(html_content)
 
-        media_urls = self._extract_images(first_post)
+        try:
+            fetched_avatar = await self._fetch_image(
+                avatar_url,
+                configured_cookie,
+                timeout,
+                proxy,
+                max_bytes=self.AVATAR_MAX_BYTES,
+            )
+            author_avatar = fetched_avatar.data_uri if fetched_avatar else None
+        except Exception as exc:
+            logger.warning(
+                f"[NgaParser] 头像预取失败: tid={resource_id}, error={type(exc).__name__}"
+            )
+            author_avatar = None
+
         thumbnail = media_urls[0]["url"] if media_urls else None
 
         logger.debug(
@@ -875,36 +1166,36 @@ class NgaParser(BaseParser):
         """
         config = get_config()
         timeout = config.media_parser_timeout
-
-        headers = dict(self.HEADERS)
-        if config.media_parser_nga_cookies:
-            headers["Cookie"] = config.media_parser_nga_cookies
+        proxy = getattr(config, "media_parser_proxy", None)
 
         files = []
-        async with httpx.AsyncClient(
-            timeout=timeout,
-            headers=headers,
-        ) as client:
-            for idx, media in enumerate(media_info.media_urls):
-                try:
-                    url = media.get("url")
-                    if not url:
-                        continue
-
-                    response = await client.get(url)
-                    if response.status_code == 200:
-                        files.append(
-                            MediaFile(
-                                filename=f"nga_{media_info.resource_id}_{idx}.jpg",
-                                data=response.content,
-                                media_type="image",
-                            )
-                        )
-                except Exception as exc:
-                    logger.warning(
-                        f"[NgaParser] 附件下载失败: tid={media_info.resource_id}, "
-                        f"index={idx}, error={type(exc).__name__}"
-                    )
+        for idx, media in enumerate(media_info.media_urls):
+            try:
+                url = media.get("url")
+                if not url:
                     continue
+
+                fetched = await self._fetch_image(
+                    str(url),
+                    config.media_parser_nga_cookies,
+                    timeout,
+                    proxy,
+                )
+                if fetched:
+                    files.append(
+                        MediaFile(
+                            filename=(
+                                f"nga_{media_info.resource_id}_{idx}.{fetched.extension}"
+                            ),
+                            data=fetched.data,
+                            media_type="image",
+                        )
+                    )
+            except Exception as exc:
+                logger.warning(
+                    f"[NgaParser] 附件下载失败: tid={media_info.resource_id}, "
+                    f"index={idx}, error={type(exc).__name__}"
+                )
+                continue
 
         return files

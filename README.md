@@ -109,6 +109,7 @@ MEDIA_PARSER_PROXY=
 # API 设置
 MEDIA_PARSER_PIXIV_MIRROR=i.pixiv.re
 MEDIA_PARSER_EHENTAI_COOKIES=
+# 公开帖可留空；登录可见或权限帖需要。HTTP 图片回退始终不携带 Cookie。
 MEDIA_PARSER_NGA_COOKIES=
 
 # 翻译设置

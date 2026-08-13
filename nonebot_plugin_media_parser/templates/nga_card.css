@@ -123,6 +123,16 @@ body {
     background: #2a2a2a;
 }
 
+.nga-image-placeholder {
+    display: inline-block;
+    margin: 4px 0;
+    padding: 5px 9px;
+    border: 1px dashed #555;
+    border-radius: 4px;
+    color: #777;
+    font-size: 12px;
+}
+
 /* 底部 */
 .nga-footer {
     display: flex;

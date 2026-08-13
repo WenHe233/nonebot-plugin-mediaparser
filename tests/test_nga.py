@@ -15,10 +15,14 @@ def _api_body(
     username: str | None = "lolilolilolix3",
     thread_author: str | None = None,
     avatar: str = "",
+    content: str = "首楼正文",
+    attachs: dict | None = None,
+    globals_: dict | None = None,
 ) -> bytes:
     user = {"username": username, "avatar": avatar} if username is not None else {}
     payload = {
         "data": {
+            "__GLOBAL": globals_ or {},
             "__T": {
                 "subject": "测试主题",
                 "authorid": 60953640,
@@ -29,10 +33,10 @@ def _api_body(
             "__F": {"name": "测试版面"},
             "__R": {
                 "0": {
-                    "content": "首楼正文",
+                    "content": content,
                     "postdate": "1720000000",
                     "author": thread_author,
-                    "attachs": {},
+                    "attachs": attachs or {},
                 }
             },
         }
@@ -56,6 +60,7 @@ def _install_transport(monkeypatch, handler):
 def nga_config(monkeypatch):
     config = SimpleNamespace(
         media_parser_timeout=2,
+        media_parser_proxy=None,
         media_parser_nga_cookies="ngaPassportUid=secret",
     )
     monkeypatch.setattr(nga_module, "get_config", lambda: config)
@@ -174,6 +179,11 @@ async def test_avatar_normalization_validation_and_cookie_isolation(monkeypatch)
     seen_headers: dict[str, httpx.Headers] = {}
     png = _png_bytes()
 
+    async def public_host(_hostname: str) -> bool:
+        return True
+
+    monkeypatch.setattr(NgaParser, "_is_public_host", staticmethod(public_host))
+
     def handler(request: httpx.Request) -> httpx.Response:
         seen_headers[request.url.host] = request.headers
         return httpx.Response(
@@ -236,6 +246,11 @@ async def test_avatar_rejects_oversized_or_non_image(monkeypatch):
 async def test_avatar_cross_domain_redirect_does_not_forward_cookie(monkeypatch):
     seen_headers: dict[str, httpx.Headers] = {}
 
+    async def public_host(_hostname: str) -> bool:
+        return True
+
+    monkeypatch.setattr(NgaParser, "_is_public_host", staticmethod(public_host))
+
     def handler(request: httpx.Request) -> httpx.Response:
         seen_headers[request.url.host] = request.headers
         if request.url.host == "img.nga.178.com":
@@ -259,3 +274,221 @@ async def test_avatar_cross_domain_redirect_does_not_forward_cookie(monkeypatch)
     assert result and result.startswith("data:image/png;base64,")
     assert "cookie" in seen_headers["img.nga.178.com"]
     assert "cookie" not in seen_headers["images.example"]
+
+
+@pytest.mark.asyncio
+async def test_guest_challenge_is_solved_once(monkeypatch, nga_config):
+    requests: list[httpx.Request] = []
+    challenge = (
+        'window.script_muti_get_var_store={"error":{"0":"15:访客不能直接访问","3":403}}'
+        "<script>document.cookie = 'guestJs=challenge-token;domain=ngabbs.com;path=/'</script>"
+    ).encode("gbk")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(
+                403,
+                content=challenge,
+                headers={"Set-Cookie": "ngaPassportUid=guest-user; Path=/"},
+            )
+        return httpx.Response(200, content=_api_body())
+
+    _install_transport(monkeypatch, handler)
+    result = await NgaParser().parse("47265260")
+
+    assert result.title == "测试主题"
+    assert len(requests) == 2
+    retry_cookie = requests[1].headers.get("cookie", "")
+    assert "guestJs=challenge-token" in retry_cookie
+    assert "ngaPassportUid=guest-user" in retry_cookie
+
+
+@pytest.mark.asyncio
+async def test_unrelated_forbidden_response_is_not_retried(monkeypatch, nga_config):
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(403, content=b"ordinary forbidden")
+
+    _install_transport(monkeypatch, handler)
+    with pytest.raises(httpx.HTTPStatusError):
+        await NgaParser().parse("47265260")
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_dynamic_attachment_base_https_fallback_and_cache(monkeypatch, nga_config):
+    png = _png_bytes()
+    requests: list[httpx.Request] = []
+    body = _api_body(
+        content="before[img]./mon_2026/example.png[/img]after",
+        attachs={
+            "0": {
+                "type": "img",
+                "attachurl": "mon_2026/example.png",
+            }
+        },
+        globals_={"_ATTACH_BASE_VIEW": "img.nga.cn/attachments"},
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.host == "ngabbs.com":
+            return httpx.Response(200, content=body)
+        if request.url.scheme == "https":
+            return httpx.Response(
+                567,
+                content=b"edge error",
+                headers={"Content-Type": "text/html"},
+            )
+        return httpx.Response(200, content=png, headers={"Content-Type": "image/png"})
+
+    _install_transport(monkeypatch, handler)
+    parser = NgaParser()
+    result = await parser.parse("47265260")
+    files = await parser.download_media(result)
+
+    assert result.media_urls[0]["url"] == (
+        "https://img.nga.cn/attachments/mon_2026/example.png"
+    )
+    assert "data:image/png;base64," in result.description
+    assert len(files) == 1
+    assert files[0].filename.endswith(".png")
+    asset_requests = [r for r in requests if r.url.host == "img.nga.cn"]
+    assert [r.url.scheme for r in asset_requests] == ["https", "http"]
+    assert "cookie" in asset_requests[0].headers
+    assert "cookie" not in asset_requests[1].headers
+
+
+@pytest.mark.asyncio
+async def test_smiley_uses_new_resource_host(monkeypatch, nga_config):
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.host == "ngabbs.com":
+            return httpx.Response(200, content=_api_body(content="hello [s:ac:blink]"))
+        return httpx.Response(200, content=_png_bytes(), headers={"Content-Type": "image/png"})
+
+    _install_transport(monkeypatch, handler)
+    result = await NgaParser().parse("47265260")
+
+    assert "data:image/png;base64," in result.description
+    assert any(request.url.host == "img4.nga.cn" for request in requests)
+    assert all(request.url.host != "img4.nga.178.com" for request in requests)
+
+
+@pytest.mark.asyncio
+async def test_actual_image_format_controls_download_extension(monkeypatch, nga_config):
+    jpeg_output = io.BytesIO()
+    Image.new("RGB", (2, 2), "blue").save(jpeg_output, format="JPEG")
+    body = _api_body(
+        attachs={
+            "0": {
+                "type": "img",
+                "attachurl": "mon_2026/disguised.png",
+            }
+        },
+        globals_={"_ATTACH_BASE_VIEW": "img.nga.cn/attachments"},
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "ngabbs.com":
+            return httpx.Response(200, content=body)
+        return httpx.Response(
+            200,
+            content=jpeg_output.getvalue(),
+            headers={"Content-Type": "image/png"},
+        )
+
+    _install_transport(monkeypatch, handler)
+    parser = NgaParser()
+    result = await parser.parse("47265260")
+    files = await parser.download_media(result)
+
+    assert len(files) == 1
+    assert files[0].filename.endswith(".jpg")
+
+
+@pytest.mark.asyncio
+async def test_external_private_image_is_not_requested(monkeypatch, nga_config):
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(
+            200,
+            content=_api_body(content="[img]https://127.0.0.1/private.png[/img]"),
+        )
+
+    _install_transport(monkeypatch, handler)
+    result = await NgaParser().parse("47265260")
+
+    assert "图片加载失败" in result.description
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_proxy_is_applied_to_api_and_image_clients(monkeypatch, nga_config):
+    nga_config.media_parser_proxy = "http://proxy.example:8080"
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(
+            200,
+            content=(
+                _api_body(content="[img]./mon_2026/example.png[/img]")
+                if request.url.host == "ngabbs.com"
+                else _png_bytes()
+            ),
+            headers=(
+                {}
+                if request.url.host == "ngabbs.com"
+                else {"Content-Type": "image/png"}
+            ),
+        )
+    )
+    seen_proxies: list[str | None] = []
+
+    def client_factory(*args, **kwargs):
+        seen_proxies.append(kwargs.pop("proxy", None))
+        kwargs["transport"] = transport
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(nga_module.httpx, "AsyncClient", client_factory)
+    await NgaParser().parse("47265260")
+
+    assert seen_proxies == ["http://proxy.example:8080", "http://proxy.example:8080"]
+
+
+def test_untrusted_attachment_base_and_absolute_attachment_are_rejected():
+    parser = NgaParser()
+    inner = {"__GLOBAL": {"_ATTACH_BASE_VIEW": "internal.example/attachments"}}
+    assert parser._attachment_base_from_response(inner) == parser.ATTACH_BASE
+    assert parser._extract_images(
+        {
+            "attachs": {
+                "0": {
+                    "type": "img",
+                    "attachurl": "https://internal.example/private.png",
+                }
+            }
+        }
+    ) == []
+
+
+@pytest.mark.asyncio
+async def test_post_image_total_limit_degrades_to_placeholder(monkeypatch, nga_config):
+    monkeypatch.setattr(NgaParser, "IMAGE_TOTAL_MAX_BYTES", 1)
+    body = _api_body(content="[img]./mon_2026/example.png[/img]")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "ngabbs.com":
+            return httpx.Response(200, content=body)
+        return httpx.Response(200, content=_png_bytes(), headers={"Content-Type": "image/png"})
+
+    _install_transport(monkeypatch, handler)
+    result = await NgaParser().parse("47265260")
+
+    assert "图片加载失败" in result.description
