@@ -492,3 +492,46 @@ async def test_post_image_total_limit_degrades_to_placeholder(monkeypatch, nga_c
     result = await NgaParser().parse("47265260")
 
     assert "图片加载失败" in result.description
+
+
+def test_content_html_escapes_encoded_markup_and_malicious_attributes():
+    parser = NgaParser()
+    result = parser._content_to_html(
+        "&#60;img src=x onerror=alert(1)&#62;"
+        '[url=https://example.com/" onclick="alert(2)]click[/url]'
+        '[img]https://example.com/" onerror="alert(3)[/img]'
+    )
+
+    assert "&lt;img src=x onerror=alert(1)&gt;" in result
+    assert '<a class="nga-link" href="#">click</a>' in result
+    assert ' onclick="' not in result
+    assert ' onerror="' not in result
+
+
+def test_content_html_rejects_credential_urls_and_unsafe_style_values():
+    parser = NgaParser()
+    result = parser._content_to_html(
+        "[url=https://user:pass@example.com/private]private[/url]"
+        '[align=center" onclick="alert(1)]aligned[/align]'
+        "[size=9999]huge[/size]"
+    )
+
+    assert '<a class="nga-link" href="#">private</a>' in result
+    assert 'style="text-align:center"' not in result
+    assert 'font-size:9999%' not in result
+
+
+def test_content_html_preserves_supported_bbcode_and_emoji():
+    parser = NgaParser()
+    result = parser._content_to_html(
+        "[b]bold[/b] [i]italic[/i] "
+        "[url=https://example.com/a?x=1&y=2]link[/url] "
+        "[align=center]centered[/align] [size=150%]large[/size] &#129300;"
+    )
+
+    assert "<strong>bold</strong>" in result
+    assert "<em>italic</em>" in result
+    assert 'href="https://example.com/a?x=1&amp;y=2"' in result
+    assert 'style="text-align:center"' in result
+    assert 'style="font-size:150%"' in result
+    assert "🤔" in result

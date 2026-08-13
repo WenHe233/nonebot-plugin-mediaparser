@@ -403,7 +403,7 @@ class NgaParser(BaseParser):
     @classmethod
     def _smiley_repl(cls, match: re.Match) -> str:
         """将 [s:series:name] 或 [s:N] 转为 NGA CDN 表情图片 <img>"""
-        inner = match.group(1)
+        inner = html.unescape(match.group(1))
         if inner.isdigit():
             filename = cls._NGA_SMILES_0.get(int(inner))
         else:
@@ -415,19 +415,50 @@ class NgaParser(BaseParser):
         if not filename:
             return ""
         url = f"{cls.SMILE_BASE}{filename}"
-        return f'<img class="nga-smiley" src="{url}" alt="[{inner}]">'
+        return f'<img class="nga-smiley" src="{url}" alt="{html.escape(inner, quote=True)}">'
 
     @staticmethod
     def _safe_url(url: str) -> str:
-        url = url.strip()
-        return url if url.startswith(("http://", "https://")) else "#"
+        value = html.unescape(url).strip()
+        if re.search(r"[\x00-\x20\x7f\"'<>\\]", value):
+            return "#"
+        try:
+            parsed = urlparse(value)
+            port = parsed.port
+        except ValueError:
+            return "#"
+        if (
+            parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username is not None
+            or parsed.password is not None
+            or port not in (None, 80, 443)
+        ):
+            return "#"
+        return html.escape(value, quote=True)
 
     @staticmethod
     def _safe_color(color: str) -> str:
-        color = color.strip()
-        if re.match(r"^#[0-9a-fA-F]{3,6}$|^[a-zA-Z]+$|^rgb\(\d+,\s*\d+,\s*\d+\)$", color):
+        color = html.unescape(color).strip()
+        if re.fullmatch(r"#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?|[a-zA-Z]+", color):
+            return color
+        rgb_match = re.fullmatch(r"rgb\((\d+),\s*(\d+),\s*(\d+)\)", color)
+        if rgb_match and all(0 <= int(component) <= 255 for component in rgb_match.groups()):
             return color
         return "#e0e0e0"
+
+    @staticmethod
+    def _safe_align(align: str) -> str | None:
+        value = html.unescape(align).strip().lower()
+        return value if value in {"left", "right", "center", "justify", "start", "end"} else None
+
+    @staticmethod
+    def _safe_size(size: str) -> int | None:
+        try:
+            value = int(size)
+        except ValueError:
+            return None
+        return value if 50 <= value <= 200 else None
 
     def _content_to_html(self, content: str, attachment_base: str | None = None) -> str:
         """将 NGA 内容（HTML + BBCode 混合）转为 HTML"""
@@ -439,19 +470,16 @@ class NgaParser(BaseParser):
         text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
         text = re.sub(r"<[^>]+>", "", text)
 
-        # 2. HTML 数字字符引用 → 实际 Unicode（&#129300; / &amp;#129300; 类 emoji）
-        # NGA API 有时将 & 转义为 &amp;，先还原再统一转换
-        text = re.sub(r"&amp;(#(?:\d+|x[0-9a-fA-F]+);)", r"&\1", text)
-        text = re.sub(r"&#(\d+);", lambda m: chr(int(m.group(1))), text)
-        text = re.sub(r"&#x([0-9a-fA-F]+);", lambda m: chr(int(m.group(1), 16)), text)
+        # 2. 实体先解码再统一转义：emoji 保持可见，编码后的标签仍只能作为文本。
+        text = html.escape(html.unescape(text), quote=True)
 
         # 3. NGA 表情 [s:series:name] 或 [s:N] → <img>
         text = re.sub(r"\[s:(.{1,20}?)\]", self._smiley_repl, text, flags=re.IGNORECASE)
 
         # 4. [img] → <img class="nga-inline-img">
         def _img_repl(m: re.Match) -> str:
-            src = self._resolve_img_url(m.group(1).strip(), attachment_base)
-            return f'<img class="nga-inline-img" src="{src}">'
+            src = self._resolve_img_url(html.unescape(m.group(1)).strip(), attachment_base)
+            return f'<img class="nga-inline-img" src="{self._safe_url(src)}">'
 
         text = re.sub(r"\[img\](.*?)\[/img\]", _img_repl, text, flags=re.IGNORECASE)
 
@@ -482,7 +510,11 @@ class NgaParser(BaseParser):
         )
         text = re.sub(
             r"\[size=(\d+)(%?)\](.*?)\[/size\]",
-            lambda m: f'<span style="font-size:{m.group(1)}%">{m.group(3)}</span>',
+            lambda m: (
+                f'<span style="font-size:{size}%">{m.group(3)}</span>'
+                if (size := self._safe_size(m.group(1))) is not None
+                else m.group(3)
+            ),
             text,
             flags=re.IGNORECASE | re.DOTALL,
         )
@@ -542,7 +574,11 @@ class NgaParser(BaseParser):
         # 12. [align=xxx]
         text = re.sub(
             r"\[align=([^\]]+)\](.*?)\[/align\]",
-            r'<div style="text-align:\1">\2</div>',
+            lambda m: (
+                f'<div style="text-align:{align}">{m.group(2)}</div>'
+                if (align := self._safe_align(m.group(1))) is not None
+                else m.group(2)
+            ),
             text,
             flags=re.IGNORECASE | re.DOTALL,
         )
@@ -985,7 +1021,7 @@ class NgaParser(BaseParser):
         )
 
         def replace(match: re.Match) -> str:
-            normalized = self._normalize_avatar_url(match.group(1))
+            normalized = self._normalize_avatar_url(html.unescape(match.group(1)))
             fetched = self._image_cache.get(normalized or "")
             if not fetched:
                 return '<span class="nga-image-placeholder">图片加载失败</span>'
@@ -1106,6 +1142,7 @@ class NgaParser(BaseParser):
             html_content,
             flags=re.IGNORECASE,
         )
+        content_image_urls = [html.unescape(url) for url in content_image_urls]
         await self._prefetch_images(
             content_image_urls + [str(media.get("url", "")) for media in media_urls],
             configured_cookie,
