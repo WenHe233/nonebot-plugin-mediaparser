@@ -5,6 +5,7 @@ from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from nonebot_plugin_media_parser.core import card_generator as card_module
 from nonebot_plugin_media_parser.core.card_generator import CardGenerator
+from nonebot_plugin_media_parser.models.media import MediaInfo
 
 
 class _Response:
@@ -110,3 +111,41 @@ def test_nga_template_uses_username_initial_without_avatar():
 def test_htmlrender_has_a_render_backend():
     if hasattr(card_module, "plugin_config"):
         assert card_module.plugin_config.render_backend is not None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("platform", "template_name"),
+    [
+        ("pixiv", "card.html.jinja2"),
+        ("twitter", "twitter_card.html.jinja2"),
+        ("nga", "nga_card.html.jinja2"),
+    ],
+)
+async def test_card_base_url_points_to_template_file(
+    monkeypatch, platform, template_name
+):
+    captured = {}
+
+    async def skip_fonts(self):
+        return None
+
+    async def fake_template_to_pic(**kwargs):
+        captured.update(kwargs)
+        return b"picture"
+
+    monkeypatch.setattr(CardGenerator, "_ensure_fonts", skip_fonts)
+    monkeypatch.setattr(card_module, "template_to_pic", fake_template_to_pic)
+
+    generator = CardGenerator()
+    info = MediaInfo(
+        platform=platform,
+        resource_id="1",
+        url="https://example.test/1",
+        title="title",
+        author="author",
+    )
+    assert await generator.generate(info) == b"picture"
+    assert captured["pages"]["base_url"] == (
+        generator.template_path / template_name
+    ).resolve().as_uri()

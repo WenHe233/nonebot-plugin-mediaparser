@@ -5,8 +5,51 @@
 """
 
 import asyncio
+import io
 import tempfile
+import zipfile
 from pathlib import Path
+
+from PIL import Image
+
+
+def ugoira_zip_to_gif(zip_data: bytes, frames: list[dict[str, object]]) -> bytes:
+    """将 Pixiv Ugoira ZIP 按帧延迟转换为循环 GIF。"""
+    if not zip_data or not frames:
+        raise ValueError("Ugoira ZIP 或帧信息为空")
+
+    images: list[Image.Image] = []
+    durations: list[int] = []
+    with zipfile.ZipFile(io.BytesIO(zip_data)) as archive:
+        for frame in frames:
+            filename = frame.get("file")
+            if not isinstance(filename, str) or not filename:
+                raise ValueError("Ugoira 帧文件名无效")
+            try:
+                duration = max(1, int(frame.get("delay", 0)))
+            except (TypeError, ValueError) as exc:
+                raise ValueError("Ugoira 帧延迟无效") from exc
+
+            with archive.open(filename) as frame_file:
+                with Image.open(frame_file) as image:
+                    images.append(image.convert("RGBA"))
+            durations.append(duration)
+
+    if not images:
+        raise ValueError("Ugoira ZIP 中没有可用帧")
+
+    output = io.BytesIO()
+    images[0].save(
+        output,
+        format="GIF",
+        save_all=True,
+        append_images=images[1:],
+        duration=durations,
+        loop=0,
+        disposal=2,
+        optimize=False,
+    )
+    return output.getvalue()
 
 
 async def mp4_to_gif(

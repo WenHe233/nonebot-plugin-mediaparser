@@ -210,7 +210,7 @@ class CardGenerator:
             templates=template_data,
             pages={
                 "viewport": {"width": 480, "height": 10},
-                "base_url": f"file://{self.template_path}",
+                "base_url": (self.template_path / "card.html.jinja2").resolve().as_uri(),
             },
             wait=3,
         )
@@ -253,7 +253,9 @@ class CardGenerator:
             templates=template_data,
             pages={
                 "viewport": {"width": 500, "height": 10},
-                "base_url": f"file://{self.template_path}",
+                "base_url": (
+                    self.template_path / "twitter_card.html.jinja2"
+                ).resolve().as_uri(),
             },
             wait=3,
         )
@@ -310,7 +312,7 @@ class CardGenerator:
             templates=template_data,
             pages={
                 "viewport": {"width": 480, "height": 10},
-                "base_url": f"file://{self.template_path}",
+                "base_url": (self.template_path / "nga_card.html.jinja2").resolve().as_uri(),
             },
             wait=3,
         )

@@ -1,7 +1,10 @@
 import asyncio
+import io
+import zipfile
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
 from nonebot_plugin_media_parser.utils import video as video_module
 
@@ -74,3 +77,16 @@ async def test_mp4_to_gif_timeout_terminates_process(monkeypatch, tmp_path):
         await video_module.mp4_to_gif(b"mp4", timeout=0.01)
     assert process.terminated is True
     assert not list(tmp_path.glob("*.mp4"))
+
+
+def test_ugoira_zip_to_gif_rejects_missing_frame():
+    archive_data = io.BytesIO()
+    with zipfile.ZipFile(archive_data, "w") as archive:
+        image_data = io.BytesIO()
+        Image.new("RGB", (2, 2), "red").save(image_data, format="JPEG")
+        archive.writestr("000000.jpg", image_data.getvalue())
+
+    with pytest.raises(KeyError):
+        video_module.ugoira_zip_to_gif(
+            archive_data.getvalue(), [{"file": "missing.jpg", "delay": 40}]
+        )
