@@ -9,6 +9,14 @@ from abc import ABC, abstractmethod
 from ..models.media import MediaFile, MediaInfo
 
 
+class ContentRatingDisabledError(PermissionError):
+    """作品内容分级未启用。"""
+
+    def __init__(self, rating_label: str):
+        self.rating_label = rating_label
+        super().__init__(f"{rating_label} 未启用")
+
+
 class BaseParser(ABC):
     """解析器基类"""
 

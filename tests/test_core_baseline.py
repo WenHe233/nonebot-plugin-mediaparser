@@ -12,6 +12,8 @@ def test_code_defaults_match_documented_translation_defaults():
     assert config.media_parser_auto_translate_pixiv is True
     assert config.media_parser_auto_translate_ehentai is True
     assert config.media_parser_auto_translate_jm is True
+    assert config.media_parser_pixiv_r18_enabled is False
+    assert config.media_parser_pixiv_r18g_enabled is False
 
 
 def test_platform_permissions_preserve_existing_defaults():

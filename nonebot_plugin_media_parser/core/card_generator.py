@@ -187,6 +187,10 @@ class CardGenerator:
         template_data = {
             "platform": self.PLATFORM_NAMES.get(media_info.platform, media_info.platform.upper()),
             "platform_color": self.PLATFORM_COLORS.get(media_info.platform, "#666666"),
+            "content_rating": {
+                "r18": "R-18",
+                "r18g": "R-18G",
+            }.get(media_info.content_rating),
             "title": media_info.title_jpn or media_info.title,
             "author": media_info.author,
             "description": self._highlight_text(media_info.description),

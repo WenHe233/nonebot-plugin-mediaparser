@@ -18,6 +18,9 @@ class MediaParserConfig(BaseModel):
     media_parser_twitter_enabled: bool = True
     # 是否启用 Pixiv 解析
     media_parser_pixiv_enabled: bool = True
+    # 是否允许解析 Pixiv R-18 / R-18G 作品（默认关闭，需管理员显式开启）
+    media_parser_pixiv_r18_enabled: bool = False
+    media_parser_pixiv_r18g_enabled: bool = False
     # 是否启用 E-hentai 解析
     media_parser_ehentai_enabled: bool = False  # 默认关闭
     # 是否启用 NGA 解析

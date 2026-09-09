@@ -4,6 +4,8 @@
 定义媒体信息和媒体文件的数据结构
 """
 
+from typing import Literal
+
 from pydantic import BaseModel
 
 
@@ -23,6 +25,7 @@ class MediaInfo(BaseModel):
     """媒体信息"""
 
     platform: str  # 平台标识
+    content_rating: Literal["general", "r18", "r18g"] = "general"  # 内容分级
     resource_id: str  # 资源 ID
     url: str  # 原始链接
     title: str  # 标题

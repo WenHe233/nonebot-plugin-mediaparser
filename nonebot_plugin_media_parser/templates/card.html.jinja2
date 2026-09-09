@@ -8,8 +8,13 @@
 <body>
     <div class="card">
         <!-- 平台标签 -->
-        <div class="platform-tag" style="background-color: {{ platform_color }}">
-            {{ platform }}
+        <div class="badges">
+            <div class="platform-tag" style="background-color: {{ platform_color }}">
+                {{ platform }}
+            </div>
+            {% if content_rating %}
+            <div class="content-rating">{{ content_rating }}</div>
+            {% endif %}
         </div>
 
         <div class="card-body">

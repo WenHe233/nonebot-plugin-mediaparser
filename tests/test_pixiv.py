@@ -8,6 +8,7 @@ from PIL import Image
 
 from nonebot_plugin_media_parser.models.media import MediaInfo
 from nonebot_plugin_media_parser.parsers import pixiv as pixiv_module
+from nonebot_plugin_media_parser.parsers.base import ContentRatingDisabledError
 from nonebot_plugin_media_parser.parsers.pixiv import PixivParser
 
 
@@ -29,6 +30,8 @@ def pixiv_config(monkeypatch):
         media_parser_proxy=None,
         media_parser_pixiv_mirror="i.pixiv.re",
         media_parser_convert_to_gif=True,
+        media_parser_pixiv_r18_enabled=False,
+        media_parser_pixiv_r18g_enabled=False,
     )
     monkeypatch.setattr(pixiv_module, "get_config", lambda: config)
     return config
@@ -78,6 +81,37 @@ def _pages_body(count: int = 1) -> dict:
             for index in range(count)
         ],
     }
+
+
+def _restricted_info_body(
+    *, x_restrict: int = 1, illust_type: int = 1, page_count: int = 4
+) -> dict:
+    payload = _info_body(illust_type=illust_type)
+    body = payload["body"]
+    body.update(
+        {
+            "xRestrict": x_restrict,
+            "pageCount": page_count,
+            "urls": {
+                "mini": None,
+                "thumb": None,
+                "small": None,
+                "regular": None,
+                "original": None,
+            },
+            "userIllusts": {
+                "149057833": {
+                    "url": (
+                        "https://i.pximg.net/c/250x250_80_a2/custom-thumb/img/"
+                        "2026/08/30/17/49/20/149057833_p0_custom1200.jpg"
+                    ),
+                    "pageCount": page_count,
+                    "xRestrict": x_restrict,
+                }
+            },
+        }
+    )
+    return payload
 
 
 def _json_response(request: httpx.Request, payload: dict, status: int = 200):
@@ -148,6 +182,145 @@ async def test_parse_rejects_missing_page_urls(monkeypatch, pixiv_config):
 
     with pytest.raises(ValueError, match="没有可用图片地址"):
         await PixivParser().parse("149057833")
+
+
+@pytest.mark.asyncio
+async def test_parse_restricted_work_derives_all_pages_without_cookie(
+    monkeypatch, pixiv_config
+):
+    pixiv_config.media_parser_pixiv_r18_enabled = True
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request):
+        requests.append(request)
+        assert not request.url.path.endswith("/pages")
+        assert not request.url.path.endswith("/ugoira_meta")
+        return _json_response(request, _restricted_info_body())
+
+    _install_transport(monkeypatch, handler)
+    result = await PixivParser().parse("149057833")
+
+    assert result.content_rating == "r18"
+    assert result.media_count == 4
+    assert result.thumbnail == (
+        "https://i.pixiv.re/img-master/img/2026/08/30/17/49/20/"
+        "149057833_p0_master1200.jpg"
+    )
+    assert [media["url"] for media in result.media_urls] == [
+        "https://i.pixiv.re/img-original/img/2026/08/30/17/49/20/"
+        f"149057833_p{page}.jpg"
+        for page in range(4)
+    ]
+    assert result.media_urls[0]["fallback_urls"] == [
+        "https://i.pixiv.re/img-original/img/2026/08/30/17/49/20/"
+        "149057833_p0.png",
+        "https://i.pixiv.re/img-original/img/2026/08/30/17/49/20/"
+        "149057833_p0.gif",
+        "https://i.pixiv.re/img-master/img/2026/08/30/17/49/20/"
+        "149057833_p0_master1200.jpg",
+    ]
+    assert len(requests) == 1
+    assert "cookie" not in requests[0].headers
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("x_restrict", "rating_label"),
+    [(1, "R-18"), (2, "R-18G")],
+)
+async def test_parse_restricted_work_requires_its_own_switch(
+    monkeypatch, pixiv_config, x_restrict, rating_label
+):
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request):
+        requests.append(request)
+        return _json_response(
+            request, _restricted_info_body(x_restrict=x_restrict)
+        )
+
+    _install_transport(monkeypatch, handler)
+    with pytest.raises(ContentRatingDisabledError, match=rating_label):
+        await PixivParser().parse("149057833")
+
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_parse_rejects_login_only_work_without_requesting_pages(
+    monkeypatch, pixiv_config
+):
+    payload = _info_body()
+    payload["body"]["isLoginOnly"] = True
+    requested_paths: list[str] = []
+
+    def handler(request: httpx.Request):
+        requested_paths.append(request.url.path)
+        return _json_response(request, payload)
+
+    _install_transport(monkeypatch, handler)
+    with pytest.raises(ValueError, match="仅登录可见"):
+        await PixivParser().parse("149057833")
+
+    assert requested_paths == ["/ajax/illust/149057833"]
+
+
+@pytest.mark.asyncio
+async def test_parse_r18g_uses_separate_switch(monkeypatch, pixiv_config):
+    pixiv_config.media_parser_pixiv_r18_enabled = False
+    pixiv_config.media_parser_pixiv_r18g_enabled = True
+
+    def handler(request: httpx.Request):
+        return _json_response(request, _restricted_info_body(x_restrict=2))
+
+    _install_transport(monkeypatch, handler)
+    result = await PixivParser().parse("149057833")
+    assert result.content_rating == "r18g"
+
+
+@pytest.mark.asyncio
+async def test_parse_restricted_ugoira_falls_back_to_static_first_frame(
+    monkeypatch, pixiv_config
+):
+    pixiv_config.media_parser_pixiv_r18_enabled = True
+    requested_paths: list[str] = []
+
+    def handler(request: httpx.Request):
+        requested_paths.append(request.url.path)
+        return _json_response(
+            request, _restricted_info_body(illust_type=2, page_count=1)
+        )
+
+    _install_transport(monkeypatch, handler)
+    result = await PixivParser().parse("149057833")
+
+    assert requested_paths == ["/ajax/illust/149057833"]
+    assert result.media_count == 1
+    assert result.media_urls[0]["type"] == "image"
+
+
+def test_restricted_url_derivation_preserves_salted_filename():
+    body = _restricted_info_body(page_count=2)["body"]
+    body["userIllusts"]["149057833"]["url"] = (
+        "https://i.pximg.net/c/250x250_80_a2/img-master/img/"
+        "2026/08/30/17/49/20/149057833-a1b2c3_p0_square1200.jpg"
+    )
+
+    media, thumbnail = PixivParser._derive_restricted_media(
+        body, "149057833", "i.pixiv.re"
+    )
+    assert "149057833-a1b2c3_p1.jpg" in media[1]["url"]
+    assert "149057833-a1b2c3_p0_master1200.jpg" in thumbnail
+
+
+def test_restricted_url_derivation_rejects_untrusted_anchor():
+    body = _restricted_info_body()["body"]
+    body["userIllusts"]["149057833"]["url"] = (
+        "https://images.example/149057833_p0.jpg"
+    )
+
+    with pytest.raises(ValueError, match="没有可派生"):
+        PixivParser._derive_restricted_media(body, "149057833", "i.pixiv.re")
 
 
 @pytest.mark.asyncio
@@ -297,6 +470,53 @@ async def test_download_rejects_non_image_content(monkeypatch, pixiv_config):
     )
 
     assert await PixivParser().download_media(info) == []
+
+
+@pytest.mark.asyncio
+async def test_download_image_tries_original_extensions_then_regular(
+    monkeypatch, pixiv_config
+):
+    requested_paths: list[str] = []
+
+    def handler(request: httpx.Request):
+        requested_paths.append(request.url.path)
+        if request.url.path.endswith(".jpg"):
+            return httpx.Response(404, request=request)
+        return httpx.Response(
+            200,
+            request=request,
+            content=b"png-data",
+            headers={"Content-Type": "image/png"},
+        )
+
+    _install_transport(monkeypatch, handler)
+    info = MediaInfo(
+        platform="pixiv",
+        content_rating="r18",
+        resource_id="149057833",
+        url="https://www.pixiv.net/artworks/149057833",
+        title="restricted",
+        media_count=1,
+        media_urls=[
+            {
+                "url": "https://i.pixiv.re/path/149057833_p0.jpg",
+                "fallback_urls": [
+                    "https://i.pixiv.re/path/149057833_p0.png",
+                    "https://i.pixiv.re/path/149057833_p0.gif",
+                    "https://i.pixiv.re/path/149057833_p0_master1200.jpg",
+                ],
+                "type": "image",
+            }
+        ],
+    )
+
+    files = await PixivParser().download_media(info)
+    assert requested_paths == [
+        "/path/149057833_p0.jpg",
+        "/path/149057833_p0.png",
+    ]
+    assert len(files) == 1
+    assert files[0].filename == "149057833_p0.png"
 
 
 def test_mirror_rewrite_accepts_bare_host_and_full_origin():

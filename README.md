@@ -92,6 +92,9 @@
 # 模块开关
 MEDIA_PARSER_TWITTER_ENABLED=true
 MEDIA_PARSER_PIXIV_ENABLED=true
+# Pixiv 成人内容默认关闭，按需分别开启
+MEDIA_PARSER_PIXIV_R18_ENABLED=false
+MEDIA_PARSER_PIXIV_R18G_ENABLED=false
 MEDIA_PARSER_EHENTAI_ENABLED=false
 MEDIA_PARSER_NGA_ENABLED=true
 MEDIA_PARSER_JM_ENABLED=false
@@ -167,11 +170,18 @@ MEDIA_PARSER_RATE_LIMIT_PER_MESSAGE_MSG="单条消息最多解析 {limit} 个链
 直接发送支持的链接即可自动解析：
 
 - **Twitter**：`https://twitter.com/user/status/123456789` 或 `https://x.com/...`（支持 vxtwitter / fxtwitter / fixupx 链接）
-- **Pixiv**：`https://www.pixiv.net/artworks/123456789`（支持 phixiv 镜像链接）
+- **Pixiv**：`https://www.pixiv.net/artworks/123456789`（支持 phixiv 镜像链接；R-18/R-18G 需分别开启对应配置）
 - **E-hentai**：`https://e-hentai.org/g/123456/abcdef1234/`（支持 exhentai）
 - **NGA**：`https://bbs.nga.cn/read.php?tid=12345678`（支持 ngabbs.com / nga.178.com）
 - **JM**：`jm123456` 或 `https://18comic.xxx/album/123456`（支持大小写 `JM`）
 - **Magnet**：`magnet:?xt=urn:btih:<hash>...`，调用 [whatslink.info](https://whatslink.info) 获取资源信息与内容截图，返回卡片 + 自适应网格拼图
+
+### Pixiv 成人内容
+
+- R-18 与 R-18G 使用两个独立开关，默认均关闭；开启后卡片会显示对应分级标识。
+- 成人作品通过 Pixiv 匿名详情中的公开缩略图信息派生各页地址，再使用 `MEDIA_PARSER_PIXIV_MIRROR` 下载，不需要 Pixiv 登录或 Cookies。
+- 成人 Ugoira 在匿名状态下无法取得帧延迟元数据，因此会安全降级为静态首帧；普通 Ugoira 仍按配置转换为 GIF。
+- 仅登录可见、私密或已删除作品不会尝试绕过访问限制。
 
 ### 翻译用法
 

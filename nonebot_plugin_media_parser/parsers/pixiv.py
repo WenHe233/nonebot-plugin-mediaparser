@@ -16,7 +16,7 @@ from nonebot import logger
 from ..config import get_config
 from ..models.media import MediaFile, MediaInfo
 from ..utils.video import ugoira_zip_to_gif
-from .base import BaseParser
+from .base import BaseParser, ContentRatingDisabledError
 
 
 class PixivParser(BaseParser):
@@ -35,6 +35,8 @@ class PixivParser(BaseParser):
         "image/gif": "gif",
         "image/webp": "webp",
     }
+    _RATING_LABELS = {"r18": "R-18", "r18g": "R-18G"}
+    _ORIGINAL_EXTENSIONS = ("jpg", "png", "gif")
 
     @staticmethod
     def _response_body(data: object, stage: str, expected_type: type) -> object:
@@ -130,6 +132,143 @@ class PixivParser(BaseParser):
             frames.append({"file": filename, "delay": delay_ms})
         return frames
 
+    @classmethod
+    def _content_rating(cls, body: dict) -> str:
+        x_restrict = cls._to_int(body.get("xRestrict"))
+        if x_restrict == 1:
+            return "r18"
+        if x_restrict >= 2:
+            return "r18g"
+        return "general"
+
+    @classmethod
+    def _ensure_rating_enabled(cls, config: object, rating: str) -> None:
+        if rating == "r18" and not getattr(
+            config, "media_parser_pixiv_r18_enabled", False
+        ):
+            raise ContentRatingDisabledError(cls._RATING_LABELS[rating])
+        if rating == "r18g" and not getattr(
+            config, "media_parser_pixiv_r18g_enabled", False
+        ):
+            raise ContentRatingDisabledError(cls._RATING_LABELS[rating])
+
+    @staticmethod
+    def _anchor_candidates(body: dict, resource_id: str) -> list[str]:
+        candidates: list[str] = []
+        user_illusts = body.get("userIllusts")
+        if isinstance(user_illusts, dict):
+            current = user_illusts.get(str(resource_id))
+            if isinstance(current, dict) and isinstance(current.get("url"), str):
+                candidates.append(current["url"])
+
+        urls = body.get("urls")
+        if isinstance(urls, dict):
+            for key in ("regular", "small", "thumb", "original"):
+                value = urls.get(key)
+                if isinstance(value, str) and value:
+                    candidates.append(value)
+        return candidates
+
+    @classmethod
+    def _derive_from_anchor(
+        cls,
+        anchor_url: str,
+        resource_id: str,
+        page_count: int,
+        mirror: str,
+    ) -> tuple[list[dict[str, object]], str] | None:
+        parsed = urlsplit(anchor_url)
+        if parsed.scheme != "https" or (parsed.hostname or "").lower() != "i.pximg.net":
+            return None
+
+        path_match = re.fullmatch(
+            r"/(?:c/[^/]+/)?(?:img-master|custom-thumb|img-original)/img/"
+            r"(?P<timestamp>\d{4}/\d{2}/\d{2}/\d{2}/\d{2}/\d{2})/"
+            r"(?P<filename>[^/]+)",
+            parsed.path,
+        )
+        if path_match is None:
+            return None
+
+        filename_match = re.fullmatch(
+            rf"(?P<stem>{re.escape(str(resource_id))}(?:-[A-Za-z0-9]+)?)_p0"
+            r"(?:_(?:square1200|custom1200|master1200))?\.(?:jpe?g|png|gif)",
+            path_match.group("filename"),
+            flags=re.IGNORECASE,
+        )
+        if filename_match is None:
+            return None
+
+        timestamp = path_match.group("timestamp")
+        stem = filename_match.group("stem")
+        media: list[dict[str, object]] = []
+        thumbnail: str | None = None
+        for page in range(page_count):
+            regular = cls._rewrite_pixiv_url(
+                f"https://i.pximg.net/img-master/img/{timestamp}/"
+                f"{stem}_p{page}_master1200.jpg",
+                mirror,
+            )
+            originals = [
+                cls._rewrite_pixiv_url(
+                    f"https://i.pximg.net/img-original/img/{timestamp}/"
+                    f"{stem}_p{page}.{extension}",
+                    mirror,
+                )
+                for extension in cls._ORIGINAL_EXTENSIONS
+            ]
+            download_urls = [
+                url for url in [*originals, regular] if isinstance(url, str) and url
+            ]
+            if not download_urls or regular is None:
+                return None
+            media.append(
+                {
+                    "url": download_urls[0],
+                    "fallback_urls": download_urls[1:],
+                    "type": "image",
+                }
+            )
+            if thumbnail is None:
+                thumbnail = regular
+
+        if thumbnail is None:
+            return None
+        return media, thumbnail
+
+    @classmethod
+    def _derive_restricted_media(
+        cls,
+        body: dict,
+        resource_id: str,
+        mirror: str,
+    ) -> tuple[list[dict[str, object]], str]:
+        page_count = cls._to_int(body.get("pageCount"), 0)
+        if page_count <= 0:
+            raise ValueError("Pixiv 受限作品响应缺少有效页数")
+
+        for anchor_url in cls._anchor_candidates(body, resource_id):
+            derived = cls._derive_from_anchor(
+                anchor_url, resource_id, page_count, mirror
+            )
+            if derived is not None:
+                return derived
+        raise ValueError("Pixiv 受限作品响应中没有可派生的图片地址")
+
+    @classmethod
+    def _media_download_urls(cls, media: dict, mirror: str) -> list[str]:
+        values: list[object] = [media.get("url")]
+        fallback_urls = media.get("fallback_urls")
+        if isinstance(fallback_urls, list):
+            values.extend(fallback_urls)
+
+        urls: list[str] = []
+        for value in values:
+            url = cls._rewrite_pixiv_url(value, mirror)
+            if url and url not in urls:
+                urls.append(url)
+        return urls
+
     async def parse(self, resource_id: str) -> MediaInfo:
         """通过 Pixiv AJAX API 解析作品元数据与媒体地址。"""
         config = get_config()
@@ -156,37 +295,47 @@ class PixivParser(BaseParser):
             returned_id = str(body.get("id") or body.get("illustId") or "")
             if returned_id != str(resource_id):
                 raise ValueError("Pixiv 作品信息响应的作品 ID 不匹配")
+            if body.get("isLoginOnly") is True:
+                raise ValueError("Pixiv 作品仅登录可见，匿名链路无法解析")
 
-            pages_response = await client.get(f"{self.API_BASE}/{resource_id}/pages")
-            pages_response.raise_for_status()
-            pages = self._response_body(pages_response.json(), "分页图片", list)
-            assert isinstance(pages, list)
-
+            content_rating = self._content_rating(body)
+            self._ensure_rating_enabled(config, content_rating)
             mirror = config.media_parser_pixiv_mirror
-            image_media: list[dict[str, object]] = []
-            thumbnail: str | None = None
-            for page in pages:
-                if not isinstance(page, dict) or not isinstance(page.get("urls"), dict):
-                    continue
-                urls = page["urls"]
-                original = self._rewrite_pixiv_url(
-                    urls.get("original") or urls.get("regular"), mirror
+            if content_rating == "general":
+                pages_response = await client.get(f"{self.API_BASE}/{resource_id}/pages")
+                pages_response.raise_for_status()
+                pages = self._response_body(pages_response.json(), "分页图片", list)
+                assert isinstance(pages, list)
+
+                image_media: list[dict[str, object]] = []
+                thumbnail: str | None = None
+                for page in pages:
+                    if not isinstance(page, dict) or not isinstance(page.get("urls"), dict):
+                        continue
+                    urls = page["urls"]
+                    original = self._rewrite_pixiv_url(
+                        urls.get("original") or urls.get("regular"), mirror
+                    )
+                    preview = self._rewrite_pixiv_url(
+                        urls.get("regular") or urls.get("small") or urls.get("original"),
+                        mirror,
+                    )
+                    if not original:
+                        continue
+                    image_media.append({"url": original, "type": "image"})
+                    if thumbnail is None:
+                        thumbnail = preview or original
+            else:
+                image_media, thumbnail = self._derive_restricted_media(
+                    body, resource_id, mirror
                 )
-                preview = self._rewrite_pixiv_url(
-                    urls.get("regular") or urls.get("small") or urls.get("original"),
-                    mirror,
-                )
-                if not original:
-                    continue
-                image_media.append({"url": original, "type": "image"})
-                if thumbnail is None:
-                    thumbnail = preview or original
 
             if not image_media:
                 raise ValueError("Pixiv 分页图片响应中没有可用图片地址")
 
             media_urls = image_media
-            if self._to_int(body.get("illustType"), -1) == 2:
+            is_ugoira = self._to_int(body.get("illustType"), -1) == 2
+            if is_ugoira and content_rating == "general":
                 try:
                     ugoira_response = await client.get(
                         f"{self.API_BASE}/{resource_id}/ugoira_meta"
@@ -215,11 +364,18 @@ class PixivParser(BaseParser):
                         f"[PixivParser] Ugoira 元数据获取失败，回退首帧: "
                         f"id={resource_id}, error={type(exc).__name__}: {exc}"
                     )
+            elif is_ugoira:
+                media_urls = [image_media[0]]
+                logger.info(
+                    f"[PixivParser] 受限 Ugoira 匿名降级为静态首帧: "
+                    f"id={resource_id}, rating={content_rating}"
+                )
 
         title = body.get("title") or body.get("illustTitle") or "无标题"
         author = body.get("userName") or "Unknown"
         return MediaInfo(
             platform=self.platform,
+            content_rating=content_rating,
             resource_id=resource_id,
             url=artwork_url,
             title=str(title),
@@ -287,14 +443,15 @@ class PixivParser(BaseParser):
         ) as client:
             for index, media in enumerate(media_info.media_urls):
                 media_type = media.get("type")
-                url = self._rewrite_pixiv_url(
-                    media.get("url"), config.media_parser_pixiv_mirror
+                candidate_urls = self._media_download_urls(
+                    media, config.media_parser_pixiv_mirror
                 )
-                if not url:
+                if not candidate_urls:
                     logger.warning(
                         f"[PixivParser] 媒体地址为空: id={media_info.resource_id}, index={index}"
                     )
                     continue
+                url = candidate_urls[0]
 
                 if media_type == "ugoira":
                     if config.media_parser_convert_to_gif:
@@ -342,18 +499,24 @@ class PixivParser(BaseParser):
                         )
                     continue
 
-                try:
-                    files.append(
-                        await self._download_image(
-                            client,
-                            url,
-                            f"{media_info.resource_id}_p{index}",
+                last_error: Exception | None = None
+                for candidate_url in candidate_urls:
+                    try:
+                        files.append(
+                            await self._download_image(
+                                client,
+                                candidate_url,
+                                f"{media_info.resource_id}_p{index}",
+                            )
                         )
-                    )
-                except Exception as exc:
+                        break
+                    except Exception as exc:
+                        last_error = exc
+                else:
                     logger.warning(
                         f"[PixivParser] 图片下载失败: id={media_info.resource_id}, "
-                        f"index={index}, error={type(exc).__name__}: {exc}"
+                        f"index={index}, candidates={len(candidate_urls)}, "
+                        f"error={type(last_error).__name__}: {last_error}"
                     )
 
         return files

@@ -28,6 +28,7 @@ from .core.rate_limit import format_template, get_limiter, humanize_seconds
 from .core.relay import RelayService
 from .core.translator import Translator
 from .models.media import MediaFile
+from .parsers.base import ContentRatingDisabledError
 
 __plugin_meta__ = PluginMetadata(
     name="媒体解析器",
@@ -148,6 +149,8 @@ def _safe_resource_id(platform: str, resource_id: str) -> str:
 def _failure_reason(exc: Exception | None) -> str:
     if exc is None:
         return "没有可发送内容"
+    if isinstance(exc, ContentRatingDisabledError):
+        return f"{exc.rating_label} 未启用"
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)):
         return "请求超时"
     if isinstance(exc, httpx.HTTPStatusError):

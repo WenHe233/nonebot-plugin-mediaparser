@@ -28,7 +28,14 @@ body {
     min-height: 100vh;
 }
 
-/* 平台标签 */
+/* 平台与内容分级标签 */
+.badges {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 16px;
+}
+
 .platform-tag {
     display: inline-block;
     padding: 4px 12px;
@@ -36,7 +43,18 @@ body {
     font-size: 12px;
     font-weight: bold;
     letter-spacing: 1px;
-    margin-bottom: 16px;
+}
+
+.content-rating {
+    display: inline-block;
+    padding: 4px 10px;
+    border: 1px solid rgba(255, 107, 107, 0.8);
+    border-radius: 6px;
+    color: #ff8787;
+    background: rgba(255, 107, 107, 0.12);
+    font-size: 12px;
+    font-weight: bold;
+    letter-spacing: 1px;
 }
 
 /* 卡片主体 */

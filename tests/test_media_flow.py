@@ -6,6 +6,7 @@ from nonebot.adapters.onebot.v11 import Message, MessageSegment
 
 import nonebot_plugin_media_parser as plugin
 from nonebot_plugin_media_parser.models.media import MediaFile, MediaInfo
+from nonebot_plugin_media_parser.parsers.base import ContentRatingDisabledError
 from nonebot_plugin_media_parser.utils import video as video_module
 
 
@@ -22,6 +23,10 @@ def _config(**overrides):
 def _segment_bytes(segment) -> bytes:
     encoded = segment.data["file"].removeprefix("base64://")
     return base64.b64decode(encoded)
+
+
+def test_restricted_content_failure_reason_is_explicit():
+    assert plugin._failure_reason(ContentRatingDisabledError("R-18")) == "R-18 未启用"
 
 
 @pytest.mark.asyncio
