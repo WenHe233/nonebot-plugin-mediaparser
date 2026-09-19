@@ -152,7 +152,11 @@
             </div>
             {% endif %}
 
-            {% if preview_image %}
+            {% if horizontal_preview %}
+                <div class="tweet-media horizontal-media">
+                    <img src="{{ horizontal_preview }}" alt="横向拼图">
+                </div>
+            {% elif preview_image %}
                 {% if media_urls and media_urls|length > 1 %}
                 <div class="media-grid grid-{{ [media_urls|length, 4]|min }}">
                     {% for media in media_urls[:4] %}

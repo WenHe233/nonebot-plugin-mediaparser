@@ -5,6 +5,8 @@ Twitter 解析器
 支持引用推文（Quote Tweet）和回复（Reply）
 """
 
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
 import httpx
 from nonebot import logger
 
@@ -19,6 +21,16 @@ class TwitterParser(BaseParser):
     platform = "twitter"
     API_BASE = "https://api.vxtwitter.com"
     MAX_REPLY_CHAIN_DEPTH = 10
+
+    @staticmethod
+    def _original_image_url(url: str) -> str:
+        """Twitter CDN 不带 name 参数时可能返回缩小版，原图需显式指定。"""
+        parsed = urlsplit(url)
+        if parsed.hostname != "pbs.twimg.com" or not parsed.path.startswith("/media/"):
+            return url
+        query = [(key, value) for key, value in parse_qsl(parsed.query) if key != "name"]
+        query.append(("name", "orig"))
+        return urlunsplit(parsed._replace(query=urlencode(query)))
 
     @staticmethod
     def _extract_views(data: dict) -> int | None:
@@ -219,11 +231,14 @@ class TwitterParser(BaseParser):
                     if not url:
                         continue
 
-                    response = await client.get(url)
+                    media_type = media.get("type", "image")
+                    download_url = self._original_image_url(url) if media_type == "image" else url
+                    response = await client.get(download_url)
+                    if response.status_code != 200 and download_url != url:
+                        response = await client.get(url)
                     if response.status_code == 200:
                         # 根据类型确定扩展名
                         # 注意：Twitter 的 gif 实际是 MP4 视频，需要转换
-                        media_type = media.get("type", "image")
                         if media_type == "gif":
                             # Twitter GIF 实际上是 MP4 视频，标记为特殊类型
                             media_type = "twitter_gif"

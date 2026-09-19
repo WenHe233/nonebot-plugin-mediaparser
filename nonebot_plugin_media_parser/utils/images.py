@@ -1,7 +1,8 @@
-"""图片校验和模型输入准备。"""
+"""图片校验、模型输入准备和无缝横向拼接。"""
 
 import hashlib
 import io
+import math
 import warnings
 from dataclasses import dataclass
 
@@ -20,7 +21,7 @@ class PreparedImage:
     fingerprint: str
 
 
-def _load_image(data: bytes) -> Image.Image:
+def _load_image(data: bytes, *, static_only: bool = False) -> Image.Image:
     if not data or len(data) > MAX_SOURCE_BYTES:
         raise ValueError("图片为空或超过 32 MiB")
     with warnings.catch_warnings():
@@ -30,6 +31,8 @@ def _load_image(data: bytes) -> Image.Image:
                 raise ValueError("不支持的图片格式")
             if source.width * source.height > MAX_PIXELS:
                 raise ValueError("图片像素过多")
+            if static_only and getattr(source, "n_frames", 1) > 1:
+                raise ValueError("横向拼图仅支持静态图片")
             source.seek(0)
             return ImageOps.exif_transpose(source).convert("RGBA")
 
@@ -66,3 +69,40 @@ def prepare_image(data: bytes) -> PreparedImage:
         return PreparedImage(encoded, mime, digest.hexdigest())
     finally:
         image.close()
+
+
+def compose_horizontal(images: list[bytes]) -> bytes:
+    """按顺序等高拼接，最长边 4096，不裁切或放大小图。"""
+    if len(images) < 2:
+        raise ValueError("横向拼图至少需要两张静态图片")
+    decoded: list[Image.Image] = []
+    try:
+        for data in images:
+            decoded.append(_load_image(data, static_only=True))
+        ratios = [image.width / image.height for image in decoded]
+        height = min(
+            min(image.height for image in decoded),
+            MAX_IMAGE_SIDE,
+            math.floor(MAX_IMAGE_SIDE / sum(ratios)),
+        )
+        if height < 1:
+            raise ValueError("图片过宽，无法在尺寸限制内拼接")
+        widths = [max(1, math.floor(height * ratio)) for ratio in ratios]
+        if sum(widths) > MAX_IMAGE_SIDE:
+            raise ValueError("拼接图片超过尺寸限制")
+        canvas = Image.new("RGBA", (sum(widths), height))
+        try:
+            left = 0
+            for image, width in zip(decoded, widths):
+                resized = image.resize((width, height), Image.Resampling.LANCZOS)
+                canvas.paste(resized, (left, 0))
+                resized.close()
+                left += width
+            output = io.BytesIO()
+            canvas.save(output, format="PNG")
+            return output.getvalue()
+        finally:
+            canvas.close()
+    finally:
+        for image in decoded:
+            image.close()

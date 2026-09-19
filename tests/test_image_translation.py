@@ -54,15 +54,16 @@ def install_api(monkeypatch, handler):
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        ("https://x.com/a/status/123", (False, False)),
-        ("翻译图片 https://x.com/a/status/123", (False, True)),
-        ("翻译 https://x.com/a/status/123", (True, False)),
-        ("翻译图片，也翻译正文", (True, True)),
+        ("https://x.com/a/status/123", (False, False, False)),
+        ("翻译图片 https://x.com/a/status/123", (False, True, False)),
+        ("翻译 https://x.com/a/status/123", (True, False, False)),
+        ("翻译图片 横向拼图 https://x.com/a/status/123", (False, True, True)),
+        ("翻译图片，也翻译正文", (True, True, False)),
     ],
 )
 def test_intents_are_independent(text, expected):
     intent = MessageIntent.from_text(text)
-    assert (intent.translate_text, intent.translate_images) == expected
+    assert (intent.translate_text, intent.translate_images, intent.stitch_images) == expected
 
 
 def test_prepare_detects_format_and_deduplicates_modified_hash():

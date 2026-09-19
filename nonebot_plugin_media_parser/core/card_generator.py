@@ -5,6 +5,7 @@
 """
 
 import asyncio
+import base64
 import re
 import uuid
 from datetime import datetime
@@ -157,7 +158,10 @@ class CardGenerator:
             )
         return "\n".join(parts)
 
-    async def generate(self, media_info: MediaInfo, preview_image_url: str | None = None) -> bytes:
+    async def generate(
+        self, media_info: MediaInfo, preview_image_url: str | None = None,
+        *, twitter_stitched_image: bytes | None = None,
+    ) -> bytes:
         """
         生成预览卡片图片
 
@@ -171,7 +175,7 @@ class CardGenerator:
         await self._ensure_fonts()
         # 推特平台使用专用模板
         if media_info.platform == "twitter":
-            return await self._generate_twitter(media_info, preview_image_url)
+            return await self._generate_twitter(media_info, preview_image_url, twitter_stitched_image)
 
         # NGA 平台使用专用模板
         if media_info.platform == "nga":
@@ -221,7 +225,8 @@ class CardGenerator:
         return pic
 
     async def _generate_twitter(
-        self, media_info: MediaInfo, preview_image_url: str | None = None
+        self, media_info: MediaInfo, preview_image_url: str | None = None,
+        stitched_image: bytes | None = None,
     ) -> bytes:
         """生成推特专用卡片"""
         qt_data = self._prepare_tweet(media_info.quote_tweet)
@@ -229,6 +234,10 @@ class CardGenerator:
 
         template_data = {
             "author": media_info.author,
+            "horizontal_preview": (
+                "data:image/png;base64," + base64.b64encode(stitched_image).decode("ascii")
+                if stitched_image else None
+            ),
             "handle": media_info.author_id,
             "user_avatar": media_info.user_avatar,
             "text": self._highlight_text(media_info.description),

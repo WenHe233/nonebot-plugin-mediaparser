@@ -141,12 +141,13 @@ async def test_link_translation_intents_shared_for_normal_and_relay(monkeypatch)
     build = AsyncMock(return_value=[MessageSegment.text("result")])
     monkeypatch.setattr(plugin, "build_messages_for_match", build)
     bot = SimpleNamespace(self_id="999", send=AsyncMock(), call_api=AsyncMock())
-    current = event(text="翻译图片 https://x.com/a/status/1 https://x.com/a/status/2")
+    current = event(text="翻译图片 横向拼图 https://x.com/a/status/1 https://x.com/a/status/2")
     await plugin.handle_message(bot, current)
     calls = build.call_args_list
     assert calls[0].kwargs["image_session"] is calls[1].kwargs["image_session"]
     assert calls[0].kwargs["need_translate"] is False
     assert calls[0].kwargs["need_image_translation"] is True
+    assert calls[0].kwargs["stitch_images"] is True
     build.reset_mock()
     await plugin.collect_parsed_segments_from_messages(
         [current.message],
@@ -160,6 +161,7 @@ async def test_link_translation_intents_shared_for_normal_and_relay(monkeypatch)
         bot=bot,
     )
     assert build.call_args_list[0].kwargs["need_translate"] is False
+    assert build.call_args_list[0].kwargs["stitch_images"] is True
 
 
 @pytest.mark.asyncio

@@ -156,6 +156,16 @@ body {
 }
 
 /* 多图网格 */
+.tweet-media.horizontal-media {
+    border-radius: 0;
+}
+
+.tweet-media.horizontal-media img {
+    height: auto;
+    max-height: none;
+    object-fit: contain;
+}
+
 .media-grid {
     display: grid;
     gap: 2px;

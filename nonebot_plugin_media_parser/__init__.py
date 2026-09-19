@@ -21,7 +21,7 @@ from nonebot.plugin import PluginMetadata
 
 from .config import MediaParserConfig, get_config
 from .core.card_generator import CardGenerator
-from .core.image_translator import ImageTranslationSession
+from .core.image_translator import ImageTranslationSession, text_segments
 from .core.link_router import LinkRouter
 from .core.media_processor import MediaProcessor
 from .core.message_intent import MessageIntent
@@ -31,6 +31,7 @@ from .core.relay import RelayService
 from .core.translator import Translator
 from .models.media import MediaFile
 from .parsers.base import ContentRatingDisabledError
+from .utils.images import compose_horizontal
 
 __plugin_meta__ = PluginMetadata(
     name="媒体解析器",
@@ -491,6 +492,7 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                 card_generator=card_generator,
                 need_translate=intent.translate_text,
                 need_image_translation=intent.translate_images,
+                stitch_images=intent.stitch_images,
                 image_session=image_session,
             )
             if messages_to_send:
@@ -578,6 +580,7 @@ async def collect_parsed_segments_from_messages(
                     card_generator=card_generator,
                     need_translate=intent.translate_text,
                     need_image_translation=intent.translate_images,
+                    stitch_images=intent.stitch_images,
                     image_session=image_session,
                 )
                 parsed_segments.extend(result)
@@ -604,6 +607,7 @@ async def build_messages_for_match(
     need_translate: bool,
     *,
     need_image_translation: bool = False,
+    stitch_images: bool = False,
     image_session: ImageTranslationSession | None = None,
 ) -> list[MessageSegment]:
     from nonebot import logger
@@ -647,13 +651,15 @@ async def build_messages_for_match(
             )
 
     messages_to_send: list[MessageSegment] = []
+    feature_notices: list[str] = []
     if need_image_translation and image_session is None:
         image_session = ImageTranslationSession(config)
     translate_images = bool(
         need_image_translation and image_session and not image_session.unavailable_reason
     )
+    stitch_twitter = stitch_images and platform == "twitter"
     media_files: list[MediaFile] = []
-    if config.media_parser_send_media or translate_images:
+    if config.media_parser_send_media or translate_images or stitch_twitter:
         try:
             media_files = await parser.download_media(media_info)
         except Exception:
@@ -662,10 +668,27 @@ async def build_messages_for_match(
                 f"resource={_safe_resource_id(platform, resource_id)}, stage=media"
             )
 
+    stitched_image: bytes | None = None
+    if stitch_twitter:
+        expected = media_info.media_urls
+        if len(expected) < 2 or any(media.get("type") != "image" for media in expected):
+            feature_notices.append("横向拼图需要本条推文包含至少两张静态图片，且没有视频或动图。")
+        elif len(media_files) != len(expected):
+            feature_notices.append("部分原图下载失败，本次未生成横向拼图。")
+        else:
+            try:
+                stitched_image = await asyncio.to_thread(
+                    compose_horizontal, [file.data for file in media_files]
+                )
+            except Exception as exc:
+                logger.warning(f"[MediaParser] 拼图失败: error={type(exc).__name__}")
+                feature_notices.append("横向拼图失败，已保留正常解析结果。")
+
     if config.media_parser_send_card:
         try:
+            card_options = {"twitter_stitched_image": stitched_image} if stitched_image else {}
             card_image = await card_generator.generate(
-                media_info, preview_image_url=media_info.thumbnail
+                media_info, preview_image_url=media_info.thumbnail, **card_options
             )
             messages_to_send.append(MessageSegment.image(card_image))
         except Exception:
@@ -679,7 +702,14 @@ async def build_messages_for_match(
         messages_to_send.append(MessageSegment.text(title_text))
 
     if config.media_parser_send_media:
-        for file in media_files:
+        files_to_send = list(media_files)
+        if stitched_image:
+            files_to_send.append(MediaFile(
+                filename=f"{resource_id}_horizontal.png",
+                data=stitched_image,
+                media_type="image",
+            ))
+        for file in files_to_send:
             try:
                 msg_segment = await process_media_file(file, config)
                 if msg_segment:
@@ -690,6 +720,8 @@ async def build_messages_for_match(
                     f"resource={_safe_resource_id(platform, resource_id)}, stage=media"
                 )
 
+    for notice in feature_notices:
+        messages_to_send.extend(text_segments(notice))
     if need_image_translation and image_session is not None:
         messages_to_send.extend(await image_session.translate_files(media_files))
 
