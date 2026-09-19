@@ -12,6 +12,7 @@
 - 🧲 **Magnet 解析**：通过 [whatslink.info](https://whatslink.info) 查询资源名/大小/文件数，并将多张内容截图合成一张自适应网格图发送
 - 🖼️ **预览卡片**：各平台专属模板 + 通用模板，自适应宽度
 - 🌐 **翻译功能**：支持手动翻译与自动翻译，按平台独立开关，兼容 OpenAI 接口
+- 📝 **图片翻译**：链接附带“翻译图片”，或回复图片、合并转发记录触发，按图片编号返回译文
 - 📦 **合并转发**：可配置合并转发模式，避免刷屏（含超时保护，防止大文件重复发送）
 - 📨 **私聊来源转发**：支持指定来源 QQ，转发到指定群聊/私聊，媒体自动改 hash
 - 🚦 **速率限制**：用户级滑动窗口配额（小时/日）+ 单条消息链接数上限 + 群/用户豁免名单 + SQLite 持久化；超额提示模板可定制
@@ -136,6 +137,10 @@ MEDIA_PARSER_TRANSLATE_API_BASE=https://api.openai.com/v1
 MEDIA_PARSER_TRANSLATE_API_KEY=
 MEDIA_PARSER_TRANSLATE_MODEL=gpt-4o-mini
 MEDIA_PARSER_TRANSLATE_TARGET_LANG=简体中文
+MEDIA_PARSER_TRANSLATE_IMAGE_ENABLED=true
+MEDIA_PARSER_TRANSLATE_IMAGE_MODEL=
+MEDIA_PARSER_TRANSLATE_IMAGE_MAX_IMAGES=10
+MEDIA_PARSER_TRANSLATE_IMAGE_TIMEOUT=120
 
 # 自动翻译设置
 MEDIA_PARSER_AUTO_TRANSLATE_ENABLED=false
@@ -188,6 +193,39 @@ MEDIA_PARSER_RATE_LIMIT_PER_MESSAGE_MSG="单条消息最多解析 {limit} 个链
 - **手动翻译**：消息中包含“翻译”关键词并携带链接，例如：`翻译 https://x.com/...`
 - **自动翻译**：开启 `MEDIA_PARSER_AUTO_TRANSLATE_ENABLED=true` 后，满足平台开关与最小字符数阈值时自动触发
 - **触发条件**：翻译总开关开启、配置了 `MEDIA_PARSER_TRANSLATE_API_KEY`、对应平台翻译开关开启
+
+### 图片翻译
+
+先开启 `MEDIA_PARSER_TRANSLATE_ENABLED=true` 并填写 API 地址和密钥，然后使用：
+
+- `翻译图片 https://x.com/用户/status/推文ID`：翻译解析器下载的原图，正文继续遵循自动翻译设置。
+- 回复任意图片或合并转发记录发送 `翻译图片`：按出现顺序返回“图片 1”“图片 2”等译文；也支持图片和关键词一起发送。
+- 回复聊天记录时，预览卡片和原图都属于待翻译图片；完全重复的图片只翻译一次。
+- 同条消息含链接时优先处理链接里的图片，否则处理当前附图或回复内容。
+
+图片翻译受翻译总开关和 `MEDIA_PARSER_TRANSLATE_IMAGE_ENABLED` 控制，各平台的正文翻译开关不影响它。
+`MEDIA_PARSER_TRANSLATE_IMAGE_MODEL` 留空时继承正文翻译模型，API 地址、密钥和目标语言也沿用现有配置。
+默认每条消息最多翻译 10 张图片，跨链接累计；每张模型请求超时 120 秒，最多同时处理两张。
+聊天记录最多展开三层、100 个消息节点，超出部分会提示跳过。
+
+图片会按实际格式解码、校正方向，并在需要时压缩到最长边 4096 像素、上传大小 8 MiB 以内；原始输入最大 32 MiB、4000 万像素，动图只翻译首帧。回复图片的网络下载累计上限为 128 MiB。
+未识别到文字、已是目标语言、无法辨识以及单图失败都会单独说明，其他图片仍继续处理。
+关闭 `MEDIA_PARSER_SEND_MEDIA` 后仍可翻译，但不会发送原图。E-hentai 和 JM 翻译当前解析器取得的封面。
+
+DeepSeek 官方支持标准 Chat Completions 的 `image_url` Base64 输入，本功能不需要单独上传文件。
+截至 2026-09-19，官方图像理解示例使用 `deepseek-flash`，详见[DeepSeek 图像理解文档](https://api-docs.deepseek.com/zh-cn/guides/vision/)。
+配置示例：
+
+```env
+MEDIA_PARSER_TRANSLATE_ENABLED=true
+MEDIA_PARSER_TRANSLATE_API_BASE=https://api.deepseek.com
+MEDIA_PARSER_TRANSLATE_API_KEY=填写你的密钥
+MEDIA_PARSER_TRANSLATE_IMAGE_ENABLED=true
+MEDIA_PARSER_TRANSLATE_IMAGE_MODEL=deepseek-flash
+```
+
+正文模型继续由 `MEDIA_PARSER_TRANSLATE_MODEL` 指定。图片模型不支持视觉输入、认证失败或限流时，聊天中会返回对应原因。
+链接翻译沿用现有链接配额；不带链接的图片或回复翻译按一次请求计数，沿用用户、群组和私聊转发豁免。
 
 ### 私聊来源转发
 

@@ -21,8 +21,10 @@ from nonebot.plugin import PluginMetadata
 
 from .config import MediaParserConfig, get_config
 from .core.card_generator import CardGenerator
+from .core.image_translator import ImageTranslationSession
 from .core.link_router import LinkRouter
 from .core.media_processor import MediaProcessor
+from .core.message_intent import MessageIntent
 from .core.permission import PermissionChecker
 from .core.rate_limit import format_template, get_limiter, humanize_seconds
 from .core.relay import RelayService
@@ -295,9 +297,50 @@ async def send_as_forward(
             await asyncio.sleep(1)
 
 
+async def build_image_translation_messages(
+    bot: Bot,
+    message: Message,
+    config: MediaParserConfig,
+    user_id: int,
+    group_id: int | None,
+    user_nickname: str,
+    apply_rate_limit: bool,
+    reply_message: Message | None = None,
+) -> list[MessageSegment]:
+    session = ImageTranslationSession(config)
+    if session.unavailable_reason:
+        return session.unavailable_messages()
+    if apply_rate_limit and config.media_parser_rate_limit_enabled:
+        limiter = get_limiter(config)
+        if not limiter.is_exempt(user_id, group_id):
+            result = await limiter.check_and_count(user_id, 1)
+            if not result.allowed:
+                hourly = result.hit == "hourly"
+                template = (
+                    config.media_parser_rate_limit_hourly_msg
+                    if hourly else config.media_parser_rate_limit_daily_msg
+                )
+                notice = format_template(
+                    template,
+                    user=user_nickname,
+                    user_id=user_id,
+                    limit=(config.media_parser_rate_limit_hourly if hourly
+                           else config.media_parser_rate_limit_daily),
+                    used=result.used_hourly if hourly else result.used_daily,
+                    reset_in=humanize_seconds(result.reset_in_seconds),
+                    dropped=1,
+                )
+                # 限速模板原本支持 CQ @，沿用该行为。
+                return list(Message(notice))
+    return await session.translate_message(bot, message, reply_message)
+
+
 @media_parser.handle()
 async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEvent):
     from nonebot import logger
+
+    if str(event.user_id) == str(bot.self_id):
+        return
 
     config = get_config()
     logger.debug(
@@ -340,6 +383,7 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                         group_id=None,
                         user_nickname=user_nickname,
                         apply_rate_limit=apply_rl_for_relay,
+                        bot=bot,
                     )
                     if parsed_segments:
                         await relay_service.forward_segments(bot, parsed_segments)
@@ -352,7 +396,8 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                             )
                 await bot.send(event, "已合并转发")
                 return
-            relay_service.append_recording_message(source_user_id, event.message)
+            # OneBot 会从 event.message 移除 reply 段；记录时保留回复 ID。
+            relay_service.append_recording_message(source_user_id, event.original_message)
             return
 
         relay_message = await relay_service.build_relay_message(bot, event.message)
@@ -367,6 +412,8 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
             group_id=None,
             user_nickname=user_nickname,
             apply_rate_limit=apply_rl_for_relay,
+            bot=bot,
+            reply_message=event.reply.message if event.reply else None,
         )
         if parsed_segments:
             await relay_service.forward_segments(bot, parsed_segments)
@@ -389,9 +436,23 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
         logger.debug("[MediaParser] 消息为空，跳过处理")
         return
 
-    need_translate = "翻译" in text
+    intent = MessageIntent.from_text(text)
 
     group_id = event.group_id if isinstance(event, GroupMessageEvent) else None
+    if intent.translate_images and not LinkRouter.match(text):
+        messages = await build_image_translation_messages(
+            bot=bot,
+            message=event.message,
+            config=config,
+            user_id=int(event.user_id),
+            group_id=group_id,
+            user_nickname=_event_nickname(event),
+            apply_rate_limit=True,
+            reply_message=event.reply.message if event.reply else None,
+        )
+        await dispatch_messages(bot, event, messages, config, "image", str(event.message_id))
+        return
+
     matches, notices = await filter_and_count_matches(
         text=text,
         user_id=int(event.user_id),
@@ -411,6 +472,7 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
         logger.debug(f"[MediaParser] 无可处理链接（未匹配/已用尽配额）: text_length={len(text)}")
         return
 
+    image_session = ImageTranslationSession(config) if intent.translate_images else None
     failures: list[tuple[str, str]] = []
     for platform, resource_id, parser in matches:
         if not permission_checker.check_platform(platform):
@@ -427,7 +489,9 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                 config=config,
                 permission_checker=permission_checker,
                 card_generator=card_generator,
-                need_translate=need_translate,
+                need_translate=intent.translate_text,
+                need_image_translation=intent.translate_images,
+                image_session=image_session,
             )
             if messages_to_send:
                 await dispatch_messages(
@@ -463,6 +527,8 @@ async def collect_parsed_segments_from_messages(
     group_id: int | None,
     user_nickname: str,
     apply_rate_limit: bool,
+    bot: Bot | None = None,
+    reply_message: Message | None = None,
 ) -> tuple[list[MessageSegment], list[str]]:
     from nonebot import logger
 
@@ -473,7 +539,20 @@ async def collect_parsed_segments_from_messages(
         text = message.extract_plain_text()
         if not text:
             continue
-        need_translate = "翻译" in text
+        intent = MessageIntent.from_text(text)
+        if intent.translate_images and not LinkRouter.match(text):
+            if bot is not None:
+                parsed_segments.extend(await build_image_translation_messages(
+                    bot=bot,
+                    message=message,
+                    config=config,
+                    user_id=user_id,
+                    group_id=group_id,
+                    user_nickname=user_nickname,
+                    apply_rate_limit=apply_rate_limit,
+                    reply_message=reply_message if len(messages) == 1 else None,
+                ))
+            continue
         matches, notices = await filter_and_count_matches(
             text=text,
             user_id=user_id,
@@ -485,6 +564,7 @@ async def collect_parsed_segments_from_messages(
         all_notices.extend(notices)
         if not matches:
             continue
+        image_session = ImageTranslationSession(config) if intent.translate_images else None
         for platform, resource_id, parser in matches:
             if not permission_checker.check_platform(platform):
                 continue
@@ -496,7 +576,9 @@ async def collect_parsed_segments_from_messages(
                     config=config,
                     permission_checker=permission_checker,
                     card_generator=card_generator,
-                    need_translate=need_translate,
+                    need_translate=intent.translate_text,
+                    need_image_translation=intent.translate_images,
+                    image_session=image_session,
                 )
                 parsed_segments.extend(result)
                 if not result:
@@ -520,6 +602,9 @@ async def build_messages_for_match(
     permission_checker: PermissionChecker,
     card_generator: CardGenerator,
     need_translate: bool,
+    *,
+    need_image_translation: bool = False,
+    image_session: ImageTranslationSession | None = None,
 ) -> list[MessageSegment]:
     from nonebot import logger
 
@@ -562,6 +647,20 @@ async def build_messages_for_match(
             )
 
     messages_to_send: list[MessageSegment] = []
+    if need_image_translation and image_session is None:
+        image_session = ImageTranslationSession(config)
+    translate_images = bool(
+        need_image_translation and image_session and not image_session.unavailable_reason
+    )
+    media_files: list[MediaFile] = []
+    if config.media_parser_send_media or translate_images:
+        try:
+            media_files = await parser.download_media(media_info)
+        except Exception:
+            logger.exception(
+                f"[MediaParser] 媒体下载失败: platform={platform}, "
+                f"resource={_safe_resource_id(platform, resource_id)}, stage=media"
+            )
 
     if config.media_parser_send_card:
         try:
@@ -580,17 +679,19 @@ async def build_messages_for_match(
         messages_to_send.append(MessageSegment.text(title_text))
 
     if config.media_parser_send_media:
-        try:
-            media_files = await parser.download_media(media_info)
-            for file in media_files:
+        for file in media_files:
+            try:
                 msg_segment = await process_media_file(file, config)
                 if msg_segment:
                     messages_to_send.append(msg_segment)
-        except Exception:
-            logger.exception(
-                f"[MediaParser] 媒体下载失败: platform={platform}, "
-                f"resource={_safe_resource_id(platform, resource_id)}, stage=media"
-            )
+            except Exception:
+                logger.exception(
+                    f"[MediaParser] 媒体处理失败: platform={platform}, "
+                    f"resource={_safe_resource_id(platform, resource_id)}, stage=media"
+                )
+
+    if need_image_translation and image_session is not None:
+        messages_to_send.extend(await image_session.translate_files(media_files))
 
     if not messages_to_send:
         logger.warning(

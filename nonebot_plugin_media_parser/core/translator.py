@@ -146,14 +146,22 @@ class Translator:
         1. 检测 reasoning_content 字段（DeepSeek 等），忽略之，取 content
         2. 对 content 做 <think>...</think> 标签过滤（通用思维链格式）
         """
-        choice = response_data.get("choices", [{}])[0]
-        message = choice.get("message", {})
+        choices = response_data.get("choices")
+        if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+            raise ValueError("模型响应缺少 choices")
+        message = choices[0].get("message")
+        if not isinstance(message, dict):
+            raise ValueError("模型响应缺少 message")
 
         # 取 content（reasoning_content 直接忽略）
-        content = message.get("content", "")
+        content = message.get("content")
+        if not isinstance(content, str):
+            raise ValueError("模型响应没有文本内容")
 
         # 过滤 <think>...</think> 标签
         content = _THINK_TAG_PATTERN.sub("", content).strip()
+        if not content:
+            raise ValueError("模型返回了空内容")
 
         return content
 

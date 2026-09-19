@@ -7,7 +7,7 @@
 from typing import Literal, Set
 
 from nonebot import get_driver
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class MediaParserConfig(BaseModel):
@@ -86,6 +86,12 @@ class MediaParserConfig(BaseModel):
     media_parser_translate_model: str = "gpt-4o-mini"
     # 目标语言
     media_parser_translate_target_lang: str = "简体中文"
+
+    # 图片翻译沿用翻译总开关、API 地址、密钥和目标语言。
+    media_parser_translate_image_enabled: bool = True
+    media_parser_translate_image_model: str = ""
+    media_parser_translate_image_max_images: int = Field(default=10, ge=1)
+    media_parser_translate_image_timeout: int = Field(default=120, ge=1)
 
     # ========== 自动翻译设置 ==========
     # 自动翻译总开关（无需发送"翻译"关键词，自动触发）
