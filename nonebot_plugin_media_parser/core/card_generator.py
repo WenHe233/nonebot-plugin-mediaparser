@@ -4,17 +4,18 @@
 使用 nonebot-plugin-htmlrender 生成预览卡片
 """
 
-import asyncio
 import base64
 import re
-import uuid
 from datetime import datetime
 from pathlib import Path
 
-import httpx
 from nonebot import logger, require
 
+from ..config import get_config
 from ..models.media import MediaInfo
+from ..utils.text import html_to_plain_text
+from ..utils.twitter_context import iter_twitter_contexts
+from .font_manager import get_font_manager
 
 require("nonebot_plugin_htmlrender")
 from nonebot_plugin_htmlrender import template_to_pic  # noqa: E402
@@ -28,22 +29,6 @@ else:
     if plugin_config.render_backend is None:
         plugin_config.render_backend = RenderBackend.PLAYWRIGHT
         logger.info("[CardGenerator] htmlrender 未配置后端，默认使用 Playwright")
-
-# 补充字体：覆盖系统字体缺失的 Unicode 区块，从 jsDelivr 按需下载
-_SUPPLEMENT_FONTS: dict[str, str] = {
-    "SourceHanSansSC-Regular.woff2": (
-        "https://cdn.jsdelivr.net/gh/adobe-fonts/source-han-sans@2.004R"
-        "/Variable/WOFF2/OTF/Subset/SourceHanSansCN-VF.otf.woff2"
-    ),
-    "NotoSansBengali-Regular.woff2": (
-        "https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-bengali@5"
-        "/files/noto-sans-bengali-bengali-400-normal.woff2"
-    ),
-    "NotoSansLao-Regular.woff2": (
-        "https://cdn.jsdelivr.net/npm/@fontsource/noto-sans-lao@5"
-        "/files/noto-sans-lao-lao-400-normal.woff2"
-    ),
-}
 
 
 class CardGenerator:
@@ -69,98 +54,70 @@ class CardGenerator:
         "magnet": "MAGNET",
     }
 
-    _fonts_ready: bool = False  # 类级标志，只需成功下载一次
-    _fonts_lock: asyncio.Lock | None = None
-
     def __init__(self):
-        # 模板目录
         self.template_path = Path(__file__).parent.parent / "templates"
-
-    # CSS font-family 名称 → 字体文件名的映射
-    _FONT_CSS_FAMILIES: dict[str, str] = {
-        "Source Han Sans SC": "SourceHanSansSC-Regular.woff2",
-        "Noto Sans Bengali": "NotoSansBengali-Regular.woff2",
-        "Noto Sans Lao": "NotoSansLao-Regular.woff2",
-    }
 
     @staticmethod
     def _get_font_dir() -> Path:
-        """返回字体目录（data/fonts/，适合 Docker 持久化挂载）"""
         return Path.cwd() / "data" / "fonts"
 
+    async def _ensure_fonts(self, text: str = "") -> str:
+        manager = get_font_manager(self._get_font_dir(), get_config().media_parser_proxy)
+        fonts = await manager.ensure(text)
+        return manager.build_css(fonts)
+
     @staticmethod
-    def _is_valid_woff2(path: Path) -> bool:
-        try:
-            if not path.is_file() or path.stat().st_size <= 4:
-                return False
-            with path.open("rb") as font_file:
-                return font_file.read(4) == b"wOF2"
-        except OSError:
-            return False
+    def _visible_text(media_info: MediaInfo) -> str:
+        """收集模板内可见文字，NGA 富文本只提取文字节点。"""
+        values = []
+        fields = {
+            "title",
+            "title_jpn",
+            "description",
+            "author",
+            "author_id",
+            "tags",
+            "date",
+            "url",
+            "translated_title",
+            "translated_description",
+            "reply_to_user",
+            "text",
+            "translated_text",
+            "user_name",
+            "user_screen_name",
+        }
 
-    async def _ensure_fonts(self) -> None:
-        """确保补充字体文件存在，下载成功后原子替换。"""
-        if CardGenerator._fonts_ready:
-            return
-        if CardGenerator._fonts_lock is None:
-            CardGenerator._fonts_lock = asyncio.Lock()
+        def collect(data, *, nga_html=False):
+            for key in fields:
+                value = data.get(key)
+                if isinstance(value, str):
+                    values.append(
+                        html_to_plain_text(value) if nga_html and key == "description" else value
+                    )
+                    if key.startswith("translated_") and value:
+                        values.append("🌐")
+                elif key == "tags" and isinstance(value, list):
+                    values.extend(tag for tag in value if isinstance(tag, str))
 
-        async with CardGenerator._fonts_lock:
-            if CardGenerator._fonts_ready:
-                return
-
-            font_dir = self._get_font_dir()
-            font_dir.mkdir(parents=True, exist_ok=True)
-            missing = {
-                name: url
-                for name, url in _SUPPLEMENT_FONTS.items()
-                if not self._is_valid_woff2(font_dir / name)
-            }
-            if missing:
-                logger.info(f"[CardGenerator] 下载缺失或损坏字体: {list(missing)}")
-                async with httpx.AsyncClient(timeout=60) as client:
-                    for name, url in missing.items():
-                        target = font_dir / name
-                        temporary = font_dir / f".{name}.{uuid.uuid4().hex}.tmp"
-                        try:
-                            response = await client.get(url, follow_redirects=True)
-                            response.raise_for_status()
-                            temporary.write_bytes(response.content)
-                            if not self._is_valid_woff2(temporary):
-                                raise ValueError("下载内容不是有效的 WOFF2 字体")
-                            temporary.replace(target)
-                            logger.info(f"[CardGenerator] 字体下载完成: {name}")
-                        except Exception as exc:
-                            logger.warning(
-                                f"[CardGenerator] 字体下载失败: name={name}, "
-                                f"error={type(exc).__name__}"
-                            )
-                        finally:
-                            temporary.unlink(missing_ok=True)
-
-            CardGenerator._fonts_ready = all(
-                self._is_valid_woff2(font_dir / name) for name in _SUPPLEMENT_FONTS
-            )
-
-    def _build_fonts_css(self) -> str:
-        """生成 @font-face CSS，使用 data/fonts/ 下文件的绝对路径"""
-        font_dir = self._get_font_dir()
-        parts = []
-        for family, filename in self._FONT_CSS_FAMILIES.items():
-            font_file = font_dir / filename
-            if not self._is_valid_woff2(font_file):
-                continue
-            weight = "100 900" if "SourceHan" in filename else "normal"
-            parts.append(
-                f'@font-face{{font-family:"{family}";'
-                f"src:url('{font_file.as_uri()}') format('woff2');"
-                f"font-weight:{weight};font-style:normal;font-display:swap;}}"
-            )
-        return "\n".join(parts)
+        collect(
+            {key: getattr(media_info, key, None) for key in fields},
+            nga_html=media_info.platform == "nga",
+        )
+        for context in iter_twitter_contexts(media_info):
+            collect(context)
+        # 模板固定文字也会使用字体，例如日期、翻译标签和预览说明。
+        values.append("年月日回复翻译媒体预览图片视频阅读点赞转发来自评分未知")
+        values.append("引用转推这条推文暂时无法读取还有上下文未展开请查看原推重复已停止回复")
+        values.append({"twitter": "🔗", "nga": "💬🔗"}.get(media_info.platform, "👤📎🔗⭐❤️👁️🔁"))
+        return "\n".join(values)
 
     async def generate(
-        self, media_info: MediaInfo, preview_image_url: str | None = None,
-        *, twitter_stitched_image: bytes | None = None,
+        self,
+        media_info: MediaInfo,
+        preview_image_url: str | None = None,
+        *,
+        twitter_stitched_image: bytes | None = None,
     ) -> bytes:
         """
         生成预览卡片图片
@@ -172,20 +129,22 @@ class CardGenerator:
         返回:
             卡片图片的 bytes (PNG)
         """
-        await self._ensure_fonts()
+        fonts_css = await self._ensure_fonts(self._visible_text(media_info))
         # 推特平台使用专用模板
         if media_info.platform == "twitter":
-            return await self._generate_twitter(media_info, preview_image_url, twitter_stitched_image)
+            return await self._generate_twitter(
+                media_info, preview_image_url, twitter_stitched_image, fonts_css=fonts_css
+            )
 
         # NGA 平台使用专用模板
         if media_info.platform == "nga":
-            return await self._generate_nga(media_info)
+            return await self._generate_nga(media_info, fonts_css=fonts_css)
 
         # 其他平台使用通用模板
-        return await self._generate_generic(media_info, preview_image_url)
+        return await self._generate_generic(media_info, preview_image_url, fonts_css=fonts_css)
 
     async def _generate_generic(
-        self, media_info: MediaInfo, preview_image_url: str | None = None
+        self, media_info: MediaInfo, preview_image_url: str | None = None, *, fonts_css: str = ""
     ) -> bytes:
         """生成通用预览卡片"""
         template_data = {
@@ -209,7 +168,7 @@ class CardGenerator:
             # 翻译字段
             "translated_title": media_info.translated_title,
             "translated_description": media_info.translated_description,
-            "fonts_css": self._build_fonts_css(),
+            "fonts_css": fonts_css,
         }
 
         pic = await template_to_pic(
@@ -225,18 +184,37 @@ class CardGenerator:
         return pic
 
     async def _generate_twitter(
-        self, media_info: MediaInfo, preview_image_url: str | None = None,
+        self,
+        media_info: MediaInfo,
+        preview_image_url: str | None = None,
         stitched_image: bytes | None = None,
+        *,
+        fonts_css: str = "",
     ) -> bytes:
         """生成推特专用卡片"""
-        qt_data = self._prepare_tweet(media_info.quote_tweet)
-        reply_chain = [self._prepare_tweet(tweet) for tweet in media_info.reply_chain]
+        remaining = [64]
+        qt_data = self._prepare_tweet(media_info.quote_tweet, _remaining=remaining)
+        rt_data = self._prepare_tweet(media_info.retweet_tweet, _remaining=remaining)
+        ancestors = media_info.reply_chain or (
+            [media_info.reply_to_tweet] if media_info.reply_to_tweet else []
+        )
+        reply_chain = []
+        for tweet in ancestors[:64]:
+            prepared = self._prepare_tweet(tweet, _remaining=remaining)
+            if prepared is not None:
+                reply_chain.append(prepared)
+        context_limit = (
+            bool(media_info.quote_tweet and qt_data is None)
+            or bool(media_info.retweet_tweet and rt_data is None)
+            or len(reply_chain) < len(ancestors)
+        )
 
         template_data = {
             "author": media_info.author,
             "horizontal_preview": (
                 "data:image/png;base64," + base64.b64encode(stitched_image).decode("ascii")
-                if stitched_image else None
+                if stitched_image
+                else None
             ),
             "handle": media_info.author_id,
             "user_avatar": media_info.user_avatar,
@@ -254,10 +232,12 @@ class CardGenerator:
             "preview_image": preview_image_url,
             "media_urls": media_info.media_urls,
             "quote_tweet": qt_data,
+            "retweet_tweet": rt_data,
             "reply_chain": reply_chain,
+            "context_limit": context_limit,
             "reply_to_user": media_info.reply_to_user,
             "translated_text": media_info.translated_description,
-            "fonts_css": self._build_fonts_css(),
+            "fonts_css": fonts_css,
         }
 
         pic = await template_to_pic(
@@ -266,26 +246,69 @@ class CardGenerator:
             templates=template_data,
             pages={
                 "viewport": {"width": 500, "height": 10},
-                "base_url": (
-                    self.template_path / "twitter_card.html.jinja2"
-                ).resolve().as_uri(),
+                "base_url": (self.template_path / "twitter_card.html.jinja2").resolve().as_uri(),
             },
             wait=3,
         )
         return pic
 
-    def _prepare_tweet(self, tweet_data: dict | None) -> dict | None:
+    def _prepare_tweet(
+        self,
+        tweet_data: dict | None,
+        *,
+        _path: frozenset = frozenset(),
+        _depth: int = 0,
+        _remaining: list[int] | None = None,
+    ) -> dict | None:
         """为 Twitter 模板预处理单条推文数据"""
-        if not tweet_data:
+        if not isinstance(tweet_data, dict) or not tweet_data:
             return None
 
+        remaining = [64] if _remaining is None else _remaining
+        if remaining[0] <= 0:
+            return None
+        remaining[0] -= 1
         prepared = dict(tweet_data)
+        tweet_id = tweet_data.get("tweet_id")
+        identity = ("tweet", str(tweet_id)) if tweet_id else ("object", id(tweet_data))
+        if identity in _path or _depth >= 16:
+            prepared.update(
+                text="",
+                translated_text=None,
+                thumbnail=None,
+                context_status="cycle" if identity in _path else "limit",
+                quote_tweet=None,
+                retweet_tweet=None,
+                reply_chain=[],
+            )
+            return prepared
         if prepared.get("date"):
             prepared["date_formatted"] = self._format_date(prepared["date"])
         if prepared.get("text"):
             prepared["text"] = self._highlight_text(prepared["text"])
-        if prepared.get("quote_tweet"):
-            prepared["quote_tweet"] = self._prepare_tweet(prepared["quote_tweet"])
+        path = _path | {identity}
+        for relation in ("quote_tweet", "retweet_tweet"):
+            prepared[relation] = self._prepare_tweet(
+                prepared.get(relation),
+                _path=path,
+                _depth=_depth + 1,
+                _remaining=remaining,
+            )
+            if tweet_data.get(relation) and prepared[relation] is None:
+                prepared.setdefault("context_status", "limit")
+        ancestors = prepared.get("reply_chain")
+        if not isinstance(ancestors, list) or not ancestors:
+            legacy = prepared.get("reply_to_tweet")
+            ancestors = [legacy] if isinstance(legacy, dict) else []
+        prepared["reply_chain"] = []
+        for ancestor in ancestors[:64]:
+            child = self._prepare_tweet(
+                ancestor, _path=path, _depth=_depth + 1, _remaining=remaining
+            )
+            if child is not None:
+                prepared["reply_chain"].append(child)
+        if len(prepared["reply_chain"]) < len(ancestors):
+            prepared.setdefault("context_status", "limit")
 
         likes = prepared.get("likes")
         views = prepared.get("views")
@@ -299,7 +322,7 @@ class CardGenerator:
 
         return prepared
 
-    async def _generate_nga(self, media_info: MediaInfo) -> bytes:
+    async def _generate_nga(self, media_info: MediaInfo, *, fonts_css: str = "") -> bytes:
         """生成 NGA 专用卡片"""
         # 版块名从 tags 第一个元素获取
         forum_name = media_info.tags[0] if media_info.tags else ""
@@ -316,7 +339,7 @@ class CardGenerator:
             # 翻译字段
             "translated_title": media_info.translated_title,
             "translated_text": media_info.translated_description,
-            "fonts_css": self._build_fonts_css(),
+            "fonts_css": fonts_css,
         }
 
         pic = await template_to_pic(
@@ -332,9 +355,13 @@ class CardGenerator:
         return pic
 
     @staticmethod
-    def _format_number(num: int | None) -> str:
+    def _format_number(num: int | str | None) -> str:
         """格式化数字（1000 -> 1K）"""
-        if num is None:
+        if isinstance(num, bool) or not isinstance(num, (int, str)):
+            return ""
+        try:
+            num = int(num)
+        except ValueError:
             return ""
         if num >= 1_000_000:
             return f"{num / 1_000_000:.1f}M"
@@ -383,28 +410,23 @@ class CardGenerator:
         if not text:
             return ""
 
-        # 先转义 HTML 特殊字符（防止 XSS），保留已有的换行
         import html
 
-        text = html.escape(text)
-
-        # URL → 蓝色 span
-        text = re.sub(
-            r"(https?://\S+)",
-            r'<span class="hl-link">\1</span>',
-            text,
+        # 单次匹配原文，URL 的片段与邮箱不会被后续替换重复解释。
+        token = re.compile(
+            r"(?P<url>https?://[^\s<>]+)"
+            r"|(?<![\w@#])(?P<tag>#[^\s<>@#]+)"
+            r"|(?<![\w@#])(?P<mention>@[\w]+)",
+            re.UNICODE,
         )
-        # #标签 → 蓝色 span
-        text = re.sub(
-            r"(#\S+)",
-            r'<span class="hl-tag">\1</span>',
-            text,
-        )
-        # @提及 → 蓝色 span
-        text = re.sub(
-            r"(@\S+)",
-            r'<span class="hl-mention">\1</span>',
-            text,
-        )
-
-        return text
+        result = []
+        offset = 0
+        classes = {"url": "hl-link", "tag": "hl-tag", "mention": "hl-mention"}
+        for match in token.finditer(text):
+            result.append(html.escape(text[offset : match.start()]))
+            result.append(
+                f'<span class="{classes[match.lastgroup]}">{html.escape(match.group())}</span>'
+            )
+            offset = match.end()
+        result.append(html.escape(text[offset:]))
+        return "".join(result)

@@ -1,3 +1,4 @@
+{% autoescape true %}
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -29,6 +30,57 @@
         <path d="M16 19v-8"></path>
         <path d="M22 19V3"></path>
     </svg>
+    {% endif %}
+    {%- endmacro %}
+
+    {% macro context_cards(tweet, relation, source, depth=0) -%}
+    {% if tweet %}
+    <div class="quoted-tweet context-card">
+        <div class="context-relation">{{ source }} · {{ relation }}</div>
+        <div class="qt-header">
+            {% if tweet.user_avatar %}
+            <img class="qt-avatar" src="{{ tweet.user_avatar }}" alt="">
+            {% endif %}
+            <span class="qt-name">{{ tweet.user_name }}</span>
+            {% if tweet.user_screen_name %}
+            <span class="qt-handle">@{{ tweet.user_screen_name }}</span>
+            {% endif %}
+            {% if tweet.date_formatted %}
+            <span class="qt-date">· {{ tweet.date_formatted }}</span>
+            {% endif %}
+        </div>
+        {% if tweet.reply_to_user %}
+        <div class="reply-target">回复 <span>@{{ tweet.reply_to_user }}</span></div>
+        {% endif %}
+        {% if tweet.text %}
+        <div class="qt-text">{{ tweet.text | safe }}</div>
+        {% endif %}
+        {% if tweet.translated_text %}
+        <div class="translation">
+            <span class="translation-label">🌐 翻译</span>
+            <div class="qt-text translated">{{ tweet.translated_text }}</div>
+        </div>
+        {% endif %}
+        {% if tweet.thumbnail %}
+        <div class="qt-media"><img src="{{ tweet.thumbnail }}" alt="context media"></div>
+        {% endif %}
+        {% if tweet.context_status %}
+        <div class="context-notice">{{ {
+            'unavailable': '这条推文暂时无法读取',
+            'limit': '还有上下文未展开，请查看原推',
+            'cycle': '重复引用，已停止展开'
+        }.get(tweet.context_status, '还有上下文未展开，请查看原推') }}</div>
+        {% if tweet.url %}<div class="context-url">{{ tweet.url }}</div>{% endif %}
+        {% endif %}
+    </div>
+    {% if depth < 16 %}
+        {% set next_source = '@' ~ tweet.user_screen_name if tweet.user_screen_name else '这条推文' %}
+        {% for ancestor in tweet.reply_chain | default([]) %}
+        {{ context_cards(ancestor, '回复上下文', next_source, depth + 1) }}
+        {% endfor %}
+        {{ context_cards(tweet.retweet_tweet, '转推', next_source, depth + 1) }}
+        {{ context_cards(tweet.quote_tweet, '引用', next_source, depth + 1) }}
+    {% endif %}
     {% endif %}
     {%- endmacro %}
 
@@ -72,27 +124,16 @@
                         <img src="{{ reply.thumbnail }}" alt="reply media">
                     </div>
                     {% endif %}
-                    {% if reply.quote_tweet %}
-                    <div class="quoted-tweet">
-                        <div class="qt-header">
-                            {% if reply.quote_tweet.user_avatar %}
-                            <img class="qt-avatar" src="{{ reply.quote_tweet.user_avatar }}" alt="">
-                            {% endif %}
-                            <span class="qt-name">{{ reply.quote_tweet.user_name }}</span>
-                            <span class="qt-handle">@{{ reply.quote_tweet.user_screen_name }}</span>
-                            {% if reply.quote_tweet.date_formatted %}
-                            <span class="qt-date">· {{ reply.quote_tweet.date_formatted }}</span>
-                            {% endif %}
-                        </div>
-                        {% if reply.quote_tweet.text %}
-                        <div class="qt-text">{{ reply.quote_tweet.text | safe }}</div>
-                        {% endif %}
-                        {% if reply.quote_tweet.thumbnail %}
-                        <div class="qt-media">
-                            <img src="{{ reply.quote_tweet.thumbnail }}" alt="quoted media">
-                        </div>
-                        {% endif %}
-                    </div>
+                    {% set reply_source = '@' ~ reply.user_screen_name if reply.user_screen_name else '这条回复' %}
+                    {{ context_cards(reply.retweet_tweet, '转推', reply_source) }}
+                    {{ context_cards(reply.quote_tweet, '引用', reply_source) }}
+                    {% if reply.context_status %}
+                    <div class="context-notice">{{ {
+                        'unavailable': '这条推文暂时无法读取',
+                        'limit': '还有回复未展开，请查看原推',
+                        'cycle': '重复回复，已停止展开'
+                    }.get(reply.context_status, '还有回复未展开，请查看原推') }}</div>
+                    {% if reply.url %}<div class="context-url">{{ reply.url }}</div>{% endif %}
                     {% endif %}
                     <div class="ro-stats">
                         {% if reply.replies_formatted %}
@@ -170,33 +211,11 @@
                 {% endif %}
             {% endif %}
 
-            {% if quote_tweet %}
-            <div class="quoted-tweet">
-                <div class="qt-header">
-                    {% if quote_tweet.user_avatar %}
-                    <img class="qt-avatar" src="{{ quote_tweet.user_avatar }}" alt="">
-                    {% endif %}
-                    <span class="qt-name">{{ quote_tweet.user_name }}</span>
-                    <span class="qt-handle">@{{ quote_tweet.user_screen_name }}</span>
-                    {% if quote_tweet.date %}
-                    <span class="qt-date">· {{ quote_tweet.date_formatted }}</span>
-                    {% endif %}
-                </div>
-                {% if quote_tweet.text %}
-                <div class="qt-text">{{ quote_tweet.text | safe }}</div>
-                {% endif %}
-                {% if quote_tweet.translated_text %}
-                <div class="translation">
-                    <span class="translation-label">🌐 翻译</span>
-                    <div class="qt-text translated">{{ quote_tweet.translated_text }}</div>
-                </div>
-                {% endif %}
-                {% if quote_tweet.thumbnail %}
-                <div class="qt-media">
-                    <img src="{{ quote_tweet.thumbnail }}" alt="quoted media">
-                </div>
-                {% endif %}
-            </div>
+            {% set current_source = '@' ~ handle if handle else '当前推文' %}
+            {{ context_cards(retweet_tweet, '转推', current_source) }}
+            {{ context_cards(quote_tweet, '引用', current_source) }}
+            {% if context_limit %}
+            <div class="context-notice">还有上下文未展开，请查看原推</div>
             {% endif %}
             {% if date_formatted %}
             <div class="tweet-date">{{ date_formatted }}</div>
@@ -241,3 +260,4 @@
     </div>
 </body>
 </html>
+{% endautoescape %}

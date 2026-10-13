@@ -21,6 +21,7 @@ from nonebot.plugin import PluginMetadata
 
 from .config import MediaParserConfig, get_config
 from .core.card_generator import CardGenerator
+from .core.delivery import DeliveryReports, DeliveryResult, deliver, merge_reports
 from .core.image_translator import ImageTranslationSession, text_segments
 from .core.link_router import LinkRouter
 from .core.media_processor import MediaProcessor
@@ -63,7 +64,7 @@ async def filter_and_count_matches(
     apply_rate_limit: bool,
 ) -> tuple[list[tuple[str, str, object]], list[str]]:
     """
-    匹配链接 → (platform, resource_id) 去重 → 单条上限 → 用户配额。
+    匹配链接 → 筛选已启用平台 → 去重 → 单条上限 → 用户配额。
 
     返回 (allowed_matches, notice_texts)。
     apply_rate_limit=False 时跳过上限/配额/豁免检查，但仍做去重。
@@ -72,10 +73,13 @@ async def filter_and_count_matches(
     if not matches:
         return [], []
 
-    # 1. 去重 (platform, resource_id)
+    # 1. 筛选平台后去重 (platform, resource_id)
+    permissions = PermissionChecker(config)
     seen: set[tuple[str, str]] = set()
     deduped: list[tuple[str, str, object]] = []
     for platform, resource_id, parser in matches:
+        if not permissions.check_platform(platform):
+            continue
         key = (platform, resource_id)
         if key in seen:
             continue
@@ -83,6 +87,9 @@ async def filter_and_count_matches(
         deduped.append((platform, resource_id, parser))
 
     notices: list[str] = []
+
+    if not deduped:
+        return [], notices
 
     if not apply_rate_limit or not config.media_parser_rate_limit_enabled:
         return deduped, notices
@@ -251,7 +258,7 @@ async def send_as_forward(
     nickname: str = "媒体解析器",
     timeout: int = 120,
     retry_times: int = 0,
-) -> None:
+) -> DeliveryResult:
     """
     将多条消息合并转发发送
 
@@ -263,7 +270,7 @@ async def send_as_forward(
         timeout: 超时时间（秒），大文件需要更长时间
     """
     if not messages:
-        return
+        return DeliveryResult()
 
     # 构建转发消息节点
     forward_nodes = []
@@ -280,22 +287,28 @@ async def send_as_forward(
         }
         forward_nodes.append(node)
 
-    attempts = max(1, int(retry_times) + 1)
-    for attempt in range(attempts):
-        try:
-            await asyncio.wait_for(
-                bot.call_api(
-                    "send_group_forward_msg",
-                    group_id=event.group_id,
-                    messages=forward_nodes,
-                ),
-                timeout=timeout,
-            )
-            return
-        except Exception:
-            if attempt == attempts - 1:
-                raise
-            await asyncio.sleep(1)
+    return await deliver(
+        lambda: bot.call_api(
+            "send_group_forward_msg", group_id=event.group_id, messages=forward_nodes
+        ),
+        count=len(messages), timeout=timeout, retry_times=retry_times,
+    )
+
+
+async def report_delivery(
+    bot: Bot,
+    event: GroupMessageEvent | PrivateMessageEvent,
+    reports: DeliveryReports,
+    *,
+    confirm_success: bool = False,
+) -> None:
+    notices = [result.notice(target) for target, result in reports.items()]
+    notices = [notice for notice in notices if notice]
+    if not notices and confirm_success:
+        notices.append("已合并转发" if reports else "没有可转发的消息。")
+    for notice in notices:
+        # 提示本身只尝试发送一次，失败时保留日志，避免递归报告。
+        await deliver(lambda notice=notice: bot.send(event, MessageSegment.text(notice)))
 
 
 async def build_image_translation_messages(
@@ -373,8 +386,9 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
         if relay_service.is_recording(source_user_id):
             if relay_text.lower() == "end":
                 recorded_messages = relay_service.finish_recording(source_user_id)
+                reports: DeliveryReports = {}
                 if recorded_messages:
-                    await relay_service.forward_recording(bot, recorded_messages)
+                    merge_reports(reports, await relay_service.forward_recording(bot, recorded_messages))
                     parsed_segments, notices = await collect_parsed_segments_from_messages(
                         messages=recorded_messages,
                         config=config,
@@ -387,7 +401,7 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                         bot=bot,
                     )
                     if parsed_segments:
-                        await relay_service.forward_segments(bot, parsed_segments)
+                        merge_reports(reports, await relay_service.forward_segments(bot, parsed_segments))
                     for notice in notices:
                         try:
                             await bot.send(event, notice)
@@ -395,14 +409,14 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
                             logger.warning(
                                 f"[Relay] 发送源会话提示失败: error={type(exc).__name__}"
                             )
-                await bot.send(event, "已合并转发")
+                await report_delivery(bot, event, reports, confirm_success=True)
                 return
             # OneBot 会从 event.message 移除 reply 段；记录时保留回复 ID。
             relay_service.append_recording_message(source_user_id, event.original_message)
             return
 
         relay_message = await relay_service.build_relay_message(bot, event.message)
-        await relay_service.forward_message(bot, relay_message)
+        reports = await relay_service.forward_message(bot, relay_message)
 
         parsed_segments, notices = await collect_parsed_segments_from_messages(
             messages=[event.message],
@@ -417,12 +431,13 @@ async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEven
             reply_message=event.reply.message if event.reply else None,
         )
         if parsed_segments:
-            await relay_service.forward_segments(bot, parsed_segments)
+            merge_reports(reports, await relay_service.forward_segments(bot, parsed_segments))
         for notice in notices:
             try:
                 await bot.send(event, notice)
             except Exception as exc:
                 logger.warning(f"[Relay] 发送源会话提示失败: error={type(exc).__name__}")
+        await report_delivery(bot, event, reports)
         return
 
     if isinstance(event, GroupMessageEvent) and not permission_checker.check_group(event):
@@ -741,30 +756,28 @@ async def dispatch_messages(
     config: MediaParserConfig,
     platform: str,
     resource_id: str,
-) -> None:
-    from nonebot import logger
-
+) -> DeliveryResult:
     if config.media_parser_forward_message and isinstance(event, GroupMessageEvent):
-        try:
-            await send_as_forward(
-                bot,
-                event,
-                messages_to_send,
-                nickname="媒体解析",
-                timeout=120,
-                retry_times=config.media_parser_forward_retry_times,
-            )
-        except asyncio.TimeoutError:
-            logger.warning("[MediaParser] 合并转发消息发送超时，可能是媒体文件过大")
-        except Exception as e:
-            logger.warning(f"[MediaParser] 合并转发消息发送失败: {e}")
-        return
-
-    for index, msg in enumerate(messages_to_send, start=1):
-        try:
-            await bot.send(event, msg)
-        except Exception as send_err:
-            logger.error(
-                f"[MediaParser] 逐条发送失败: platform={platform}, "
-                f"resource_id={resource_id}, index={index}, err={send_err}"
-            )
+        result = await send_as_forward(
+            bot, event, messages_to_send, nickname="媒体解析", timeout=120,
+            retry_times=config.media_parser_forward_retry_times,
+        )
+    else:
+        result = DeliveryResult()
+        for index, msg in enumerate(messages_to_send, start=1):
+            item_result = await deliver(lambda msg=msg: bot.send(event, msg))
+            if item_result.status != "success":
+                logger.warning(
+                    f"[MediaParser] 逐条发送未完成: platform={platform}, "
+                    f"resource={_safe_resource_id(platform, resource_id)}, "
+                    f"index={index}, status={item_result.status}"
+                )
+            result += item_result
+    if result.status != "success":
+        logger.warning(
+            f"[MediaParser] 发送未完成: platform={platform}, "
+            f"resource={_safe_resource_id(platform, resource_id)}, status={result.status}, "
+            f"sent={result.sent}, failed={result.failed}, unknown={result.unknown}"
+        )
+    await report_delivery(bot, event, {platform: result})
+    return result

@@ -7,6 +7,7 @@ from nonebot import logger
 from nonebot.adapters.onebot.v11 import Bot, Message, MessageSegment, PrivateMessageEvent
 
 from ..config import MediaParserConfig
+from .delivery import DeliveryReports, DeliveryResult, deliver
 from .media_processor import MediaProcessor
 
 
@@ -57,148 +58,92 @@ class RelayService:
             out.append(await self._rewrite_segment(bot, segment))
         return out
 
-    async def forward_message(self, bot: Bot, message: Message) -> None:
-        await self.forward_messages(bot, [message], nickname="来源私聊转发", use_forward=False)
+    async def forward_message(self, bot: Bot, message: Message) -> DeliveryReports:
+        return await self.forward_messages(bot, [message], nickname="来源私聊转发", use_forward=False)
 
-    async def forward_segments(self, bot: Bot, segments: list[MessageSegment]) -> None:
+    async def forward_segments(self, bot: Bot, segments: list[MessageSegment]) -> DeliveryReports:
         messages = [Message(segment) for segment in segments]
-        await self.forward_messages(bot, messages, nickname="媒体解析", use_forward=True)
+        return await self.forward_messages(bot, messages, nickname="媒体解析", use_forward=True)
 
-    async def forward_recording(self, bot: Bot, messages: list[Message]) -> None:
+    async def forward_recording(self, bot: Bot, messages: list[Message]) -> DeliveryReports:
         relay_messages = [await self.build_relay_message(bot, message) for message in messages]
         relay_messages = [message for message in relay_messages if message]
         if not relay_messages:
-            return
+            return {}
 
+        reports: DeliveryReports = {}
         for group_id in sorted(self.config.media_parser_relay_target_group_ids):
-            try:
-                await self._send_group_forward_with_retry(
-                    bot,
-                    group_id,
-                    relay_messages,
-                    nickname="我的消息",
-                    timeout=120,
-                    retry_times=self.config.media_parser_forward_retry_times,
-                )
-            except asyncio.TimeoutError:
-                logger.warning(f"[Relay] 来源记录群合并转发超时: group_id={group_id}")
-                for message in relay_messages:
-                    try:
-                        await bot.call_api(
-                            "send_group_msg",
-                            group_id=group_id,
-                            message=self._clone_message(message),
-                        )
-                    except Exception as e:
-                        logger.error(f"[Relay] 转发到群失败: group_id={group_id}, err={e}")
-            except Exception as e:
-                logger.warning(
-                    f"[Relay] 来源记录群合并转发失败: group_id={group_id}, "
-                    f"err={type(e).__name__}: {e}"
-                )
-                for message in relay_messages:
-                    try:
-                        await bot.call_api(
-                            "send_group_msg",
-                            group_id=group_id,
-                            message=self._clone_message(message),
-                        )
-                    except Exception as send_error:
-                        logger.error(
-                            f"[Relay] 转发到群失败: group_id={group_id}, "
-                            f"err={type(send_error).__name__}: {send_error}"
-                        )
+            result = await self._send_group_forward_with_retry(
+                bot, group_id, relay_messages, nickname="我的消息", timeout=120,
+                retry_times=self.config.media_parser_forward_retry_times,
+            )
+            if result.status == "failure":
+                result = await self._send_direct(bot, relay_messages, group_id=group_id)
+            reports[f"群 {group_id}"] = result
+            self._log_result(f"group_id={group_id}", result)
             await asyncio.sleep(1)
 
         for user_id in sorted(self.config.media_parser_relay_target_private_ids):
-            try:
-                await self._send_private_forward_with_retry(
-                    bot,
-                    user_id,
-                    relay_messages,
-                    nickname="我的消息",
-                    timeout=120,
-                    retry_times=self.config.media_parser_forward_retry_times,
-                )
-            except asyncio.TimeoutError:
-                logger.warning(f"[Relay] 来源记录私聊合并转发超时: user_id={user_id}")
-                for message in relay_messages:
-                    try:
-                        await bot.call_api(
-                            "send_private_msg",
-                            user_id=user_id,
-                            message=self._clone_message(message),
-                        )
-                    except Exception as e:
-                        logger.error(f"[Relay] 转发到私聊失败: user_id={user_id}, err={e}")
-            except Exception as e:
-                logger.warning(f"[Relay] 来源记录私聊合并转发失败: user_id={user_id}, err={e}")
-                for message in relay_messages:
-                    try:
-                        await bot.call_api(
-                            "send_private_msg",
-                            user_id=user_id,
-                            message=self._clone_message(message),
-                        )
-                    except Exception as send_error:
-                        logger.error(f"[Relay] 转发到私聊失败: user_id={user_id}, err={send_error}")
+            result = await self._send_private_forward_with_retry(
+                bot, user_id, relay_messages, nickname="我的消息", timeout=120,
+                retry_times=self.config.media_parser_forward_retry_times,
+            )
+            if result.status == "failure":
+                result = await self._send_direct(bot, relay_messages, user_id=user_id)
+            reports[f"私聊 {user_id}"] = result
+            self._log_result(f"user_id={user_id}", result)
+        return reports
 
     async def forward_messages(
         self, bot: Bot, messages: list[Message], nickname: str, use_forward: bool
-    ) -> None:
+    ) -> DeliveryReports:
         if not messages:
-            return
+            return {}
 
+        reports: DeliveryReports = {}
         for group_id in sorted(self.config.media_parser_relay_target_group_ids):
             if use_forward and self.config.media_parser_forward_message:
-                try:
-                    await self._send_group_forward_with_retry(
-                        bot,
-                        group_id,
-                        messages,
-                        nickname=nickname,
-                        timeout=120,
-                        retry_times=self.config.media_parser_forward_retry_times,
-                    )
-                except asyncio.TimeoutError:
-                    logger.warning(f"[Relay] 群合并转发超时: group_id={group_id}")
-                except Exception as e:
-                    logger.warning(
-                        f"[Relay] 群合并转发失败: group_id={group_id}, "
-                        f"err={type(e).__name__}: {e}"
-                    )
-                await asyncio.sleep(1)
-                continue
-
-            for message in messages:
-                to_send = (
-                    self._uniquify_message(message)
-                    if self.config.media_parser_relay_unique_image
-                    else self._clone_message(message)
+                result = await self._send_group_forward_with_retry(
+                    bot, group_id, messages, nickname=nickname, timeout=120,
+                    retry_times=self.config.media_parser_forward_retry_times,
                 )
-                try:
-                    await bot.call_api(
-                        "send_group_msg",
-                        group_id=group_id,
-                        message=to_send,
-                    )
-                except Exception as e:
-                    logger.error(
-                        f"[Relay] 转发到群失败: group_id={group_id}, "
-                        f"err={type(e).__name__}: {e}"
-                    )
+            else:
+                result = await self._send_direct(bot, messages, group_id=group_id)
+            reports[f"群 {group_id}"] = result
+            self._log_result(f"group_id={group_id}", result)
             await asyncio.sleep(1)
 
         for user_id in sorted(self.config.media_parser_relay_target_private_ids):
-            for message in messages:
-                try:
-                    await bot.call_api(
-                        "send_private_msg",
-                        user_id=user_id,
-                        message=self._clone_message(message),
-                    )
-                except Exception as e:
-                    logger.error(f"[Relay] 转发到私聊失败: user_id={user_id}, err={e}")
+            reports[f"私聊 {user_id}"] = await self._send_direct(bot, messages, user_id=user_id)
+            self._log_result(f"user_id={user_id}", reports[f"私聊 {user_id}"])
+        return reports
+
+    @staticmethod
+    def _log_result(target: str, result: DeliveryResult) -> None:
+        if result.status != "success":
+            logger.warning(
+                f"[Relay] 转发未完成: {target}, status={result.status}, "
+                f"sent={result.sent}, failed={result.failed}, unknown={result.unknown}"
+            )
+
+    async def _send_direct(
+        self, bot: Bot, messages: list[Message], *,
+        group_id: int | None = None, user_id: int | None = None,
+    ) -> DeliveryResult:
+        result = DeliveryResult()
+        for message in messages:
+            async def send(message=message):
+                content = (
+                    self._uniquify_message(message)
+                    if group_id is not None and self.config.media_parser_relay_unique_image
+                    else self._clone_message(message)
+                )
+                target = {"group_id": group_id} if group_id is not None else {"user_id": user_id}
+                api = "send_group_msg" if group_id is not None else "send_private_msg"
+                return await bot.call_api(api, message=content, **target)
+
+            result += await deliver(send)
+        return result
 
     def _uniquify_message(self, message: Message) -> Message:
         """为每个群创建唯一哈希的消息副本：对 base64 图片注入新随机字节"""
@@ -272,16 +217,11 @@ class RelayService:
         nickname: str,
         timeout: int,
         retry_times: int,
-    ) -> None:
-        attempts = max(1, int(retry_times) + 1)
-        for attempt in range(attempts):
-            try:
-                await self._send_group_forward(bot, group_id, messages, nickname, timeout)
-                return
-            except Exception:
-                if attempt == attempts - 1:
-                    raise
-                await asyncio.sleep(1)
+    ) -> DeliveryResult:
+        return await deliver(
+            lambda: self._send_group_forward(bot, group_id, messages, nickname, timeout),
+            count=len(messages), timeout=timeout, retry_times=retry_times,
+        )
 
     async def _send_private_forward_with_retry(
         self,
@@ -291,16 +231,11 @@ class RelayService:
         nickname: str,
         timeout: int,
         retry_times: int,
-    ) -> None:
-        attempts = max(1, int(retry_times) + 1)
-        for attempt in range(attempts):
-            try:
-                await self._send_private_forward(bot, user_id, messages, nickname, timeout)
-                return
-            except Exception:
-                if attempt == attempts - 1:
-                    raise
-                await asyncio.sleep(1)
+    ) -> DeliveryResult:
+        return await deliver(
+            lambda: self._send_private_forward(bot, user_id, messages, nickname, timeout),
+            count=len(messages), timeout=timeout, retry_times=retry_times,
+        )
 
     def _clone_message(self, message: Message) -> Message:
         cloned = Message()

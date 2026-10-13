@@ -18,19 +18,21 @@ def _api_body(
     content: str = "首楼正文",
     attachs: dict | None = None,
     globals_: dict | None = None,
+    subject: str = "测试主题",
+    forum_name: str = "测试版面",
 ) -> bytes:
     user = {"username": username, "avatar": avatar} if username is not None else {}
     payload = {
         "data": {
             "__GLOBAL": globals_ or {},
             "__T": {
-                "subject": "测试主题",
+                "subject": subject,
                 "authorid": 60953640,
                 "author": thread_author,
                 "replies": 7,
             },
             "__U": {"60953640": user} if user else {},
-            "__F": {"name": "测试版面"},
+            "__F": {"name": forum_name},
             "__R": {
                 "0": {
                     "content": content,
@@ -350,9 +352,7 @@ async def test_dynamic_attachment_base_https_fallback_and_cache(monkeypatch, nga
     result = await parser.parse("47265260")
     files = await parser.download_media(result)
 
-    assert result.media_urls[0]["url"] == (
-        "https://img.nga.cn/attachments/mon_2026/example.png"
-    )
+    assert result.media_urls[0]["url"] == ("https://img.nga.cn/attachments/mon_2026/example.png")
     assert "data:image/png;base64," in result.description
     assert len(files) == 1
     assert files[0].filename.endswith(".png")
@@ -442,11 +442,7 @@ async def test_proxy_is_applied_to_api_and_image_clients(monkeypatch, nga_config
                 if request.url.host == "ngabbs.com"
                 else _png_bytes()
             ),
-            headers=(
-                {}
-                if request.url.host == "ngabbs.com"
-                else {"Content-Type": "image/png"}
-            ),
+            headers=({} if request.url.host == "ngabbs.com" else {"Content-Type": "image/png"}),
         )
     )
     seen_proxies: list[str | None] = []
@@ -466,16 +462,19 @@ def test_untrusted_attachment_base_and_absolute_attachment_are_rejected():
     parser = NgaParser()
     inner = {"__GLOBAL": {"_ATTACH_BASE_VIEW": "internal.example/attachments"}}
     assert parser._attachment_base_from_response(inner) == parser.ATTACH_BASE
-    assert parser._extract_images(
-        {
-            "attachs": {
-                "0": {
-                    "type": "img",
-                    "attachurl": "https://internal.example/private.png",
+    assert (
+        parser._extract_images(
+            {
+                "attachs": {
+                    "0": {
+                        "type": "img",
+                        "attachurl": "https://internal.example/private.png",
+                    }
                 }
             }
-        }
-    ) == []
+        )
+        == []
+    )
 
 
 @pytest.mark.asyncio
@@ -518,7 +517,7 @@ def test_content_html_rejects_credential_urls_and_unsafe_style_values():
 
     assert '<a class="nga-link" href="#">private</a>' in result
     assert 'style="text-align:center"' not in result
-    assert 'font-size:9999%' not in result
+    assert "font-size:9999%" not in result
 
 
 def test_content_html_preserves_supported_bbcode_and_emoji():
@@ -535,3 +534,163 @@ def test_content_html_preserves_supported_bbcode_and_emoji():
     assert 'style="text-align:center"' in result
     assert 'style="font-size:150%"' in result
     assert "🤔" in result
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[讨论]剂量[10]数组[i] [foo:bar] [foo=bar]",
+        "[b]unclosed",
+        "unopened[/b]",
+        "[b][i]crossed[/b][/i]",
+        "[color=bad;value]text[/color]",
+        "[size=9999]huge[/size]",
+        "[align=invalid]text[/align]",
+        "[s:²] [s:①] [s:999] [s:ac:unknown]",
+    ],
+)
+def test_content_preserves_ordinary_unknown_and_broken_brackets(content):
+    assert NgaParser()._content_to_html(content) == content
+
+
+def test_content_parses_nested_and_multiline_bbcode():
+    result = NgaParser()._content_to_html(
+        "[b]outer\n[b]inner[/b]\nend[/b]"
+        "[quote]outer[quote]inner[/quote]end[/quote]"
+        "[list][*]one[list][*]inner[/list][*]two[/list]"
+    )
+    assert "<strong>outer<br><strong>inner</strong><br>end</strong>" in result
+    assert (
+        '<blockquote class="nga-quote">outer<blockquote class="nga-quote">inner</blockquote>end</blockquote>'
+        in result
+    )
+    assert (
+        '<ul class="nga-list"><li>one<ul class="nga-list"><li>inner</li></ul></li><li>two</li></ul>'
+        in result
+    )
+
+
+def test_unmatched_subscript_does_not_disable_later_valid_formatting():
+    result = NgaParser()._content_to_html("a[i] before [b]bold[/b] [code]a[i][/code]")
+    assert result == 'a[i] before <strong>bold</strong> <pre class="nga-code">a[i]</pre>'
+
+
+def test_content_keeps_code_literal_and_excludes_its_images():
+    result = NgaParser()._render_content(
+        "[code]a[i] [b]literal[/b]\nx<y && y>z <T>"
+        "[img]https://example.com/code.png[/img][s:ac:blink][/code]"
+    )
+    assert result.image_urls == ()
+    assert result.html == (
+        '<pre class="nga-code">a[i] [b]literal[/b]\nx&lt;y &amp;&amp; y&gt;z &lt;T&gt;'
+        "[img]https://example.com/code.png[/img][s:ac:blink]</pre>"
+    )
+
+
+def test_unclosed_code_and_image_are_literal_and_never_fetch_resources():
+    parser = NgaParser()
+    for content in (
+        "[code]<T>[img]https://example.com/a.png[/img]",
+        "[img]https://example.com/a.png[s:ac:blink]",
+    ):
+        rendered = parser._render_content(content)
+        assert rendered.image_urls == ()
+        assert "<img " not in rendered.html
+        assert "[img]" in rendered.html
+
+
+def test_content_decodes_entities_once_after_recognizing_tags():
+    result = NgaParser()._content_to_html(
+        "&#91;b&#93;literal&#91;/b&#93; &#91;note&#93; &amp;#91;still encoded&amp;#93; &#129300;"
+    )
+    assert result == "[b]literal[/b] [note] &amp;#91;still encoded&amp;#93; 🤔"
+
+
+def test_content_preserves_angle_bracket_text_and_source_line_breaks():
+    result = NgaParser()._content_to_html(
+        'one < two and three > four<br>x<y && y>z List<T><script>alert("x")</script>'
+    )
+    assert "one &lt; two and three &gt; four<br>x&lt;y &amp;&amp; y&gt;z List&lt;T&gt;" in result
+    assert "&lt;script&gt;alert(&quot;x&quot;)&lt;/script&gt;" in result
+    assert "<script>" not in result
+
+
+def test_content_image_and_url_entities_have_identical_decoding():
+    result = NgaParser()._render_content(
+        "[img]https://example.com/p.png?x=1&amp;amp;y=2[/img]"
+        "[url]https://example.com/p.png?x=1&amp;amp;y=2[/url]"
+    )
+    assert result.image_urls == ("https://example.com/p.png?x=1&amp;y=2",)
+    assert 'src="https://example.com/p.png?x=1&amp;amp;y=2"' in result.html
+    assert 'href="https://example.com/p.png?x=1&amp;amp;y=2"' in result.html
+
+
+def test_bare_ampersands_and_url_query_fields_are_preserved():
+    result = NgaParser()._content_to_html(
+        "R&D [note &unknown] [url]https://example.com/?x=1&y=2[/url]"
+    )
+    assert "R&amp;D [note &amp;unknown]" in result
+    assert 'href="https://example.com/?x=1&amp;y=2"' in result
+    assert ">https://example.com/?x=1&amp;y=2</a>" in result
+
+
+def test_uppercase_smiley_series_and_deep_nesting_do_not_fail():
+    parser = NgaParser()
+    assert parser._render_content("[s:AC:blink]").image_urls == (f"{parser.SMILE_BASE}ac0.png",)
+    rendered = parser._content_to_html("[b]" * 2000 + "body" + "[/b]" * 2000)
+    assert "body" in rendered
+
+
+@pytest.mark.asyncio
+async def test_bad_resources_do_not_discard_post_and_metadata_decodes_once(monkeypatch, nga_config):
+    requests = []
+    body = _api_body(
+        subject="[讨论] &#129300; &amp;#91;literal&amp;#93;",
+        username="A &amp; B",
+        forum_name="Forum &amp; News",
+        avatar="https://[broken",
+        globals_={"_ATTACH_BASE_VIEW": "https://[broken"},
+        content="正文 [s:²] [img]https://[broken[/img]",
+        attachs={"0": {"type": "img", "attachurl": "https://[broken"}},
+    )
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, content=body)
+
+    _install_transport(monkeypatch, handler)
+    result = await NgaParser().parse("1")
+    assert result.title == "[讨论] 🤔 &#91;literal&#93;"
+    assert result.author == "A & B"
+    assert result.tags == ["Forum & News"]
+    assert result.user_avatar is None
+    assert result.media_urls == []
+    assert "正文 [s:²]" in result.description
+    assert len(requests) == 1
+
+
+@pytest.mark.asyncio
+async def test_code_block_does_not_schedule_image_downloads(monkeypatch, nga_config):
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            content=_api_body(
+                content="[code][img]https://example.com/code.png[/img][s:ac:blink][/code]"
+            ),
+        )
+
+    _install_transport(monkeypatch, handler)
+    result = await NgaParser().parse("1")
+    assert len(requests) == 1
+    assert "[img]https://example.com/code.png[/img]" in result.description
+
+
+def test_decompression_bomb_image_is_rejected_without_raising(monkeypatch):
+    def unsafe_image(_):
+        raise Image.DecompressionBombError("unsafe dimensions")
+
+    monkeypatch.setattr(nga_module.Image, "open", unsafe_image)
+    assert NgaParser._image_metadata(b"image") is None

@@ -31,6 +31,7 @@ dependencies = [
     "pydantic>=2.0.0",
     "jmcomic>=2.6.15",
     "Pillow>=10.0.0",
+    "fonttools[woff]>=4.50.0",
 ]
 
 [project.optional-dependencies]
@@ -46,11 +47,13 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["."]
+include = ["nonebot_plugin_media_parser*"]
 
 [tool.setuptools.package-data]
 nonebot_plugin_media_parser = [
     "templates/*.jinja2",
     "templates/*.css",
+    "resources/fonts.json",
 ]
 
 [tool.ruff]
@@ -63,3 +66,4 @@ ignore = ["E501"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
+testpaths = ["tests"]

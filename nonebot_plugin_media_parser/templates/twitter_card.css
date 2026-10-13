@@ -7,11 +7,7 @@
 }
 
 body {
-    font-family: "Segoe UI", "Source Han Sans SC",
-        "Noto Sans", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR",
-        "Noto Sans Bengali", "Noto Sans Lao", "Noto Sans Thai",
-        "Noto Color Emoji", "Apple Color Emoji", "Segoe UI Emoji",
-        "Microsoft YaHei", "PingFang SC", -apple-system, sans-serif;
+    font-family: var(--media-parser-fonts, "Segoe UI", "Microsoft YaHei", sans-serif);
     background: transparent;
 }
 
@@ -216,6 +212,22 @@ body {
     align-items: center;
     gap: 6px;
     margin-bottom: 6px;
+    flex-wrap: wrap;
+}
+
+.context-relation {
+    color: #1d9bf0;
+    font-size: 12px;
+    margin-bottom: 8px;
+    overflow-wrap: anywhere;
+}
+
+.context-notice,
+.context-url {
+    color: #71767b;
+    font-size: 12px;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
 }
 
 .qt-avatar {

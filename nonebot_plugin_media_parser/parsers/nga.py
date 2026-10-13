@@ -22,6 +22,7 @@ from PIL import Image, UnidentifiedImageError
 
 from ..config import get_config
 from ..models.media import MediaFile, MediaInfo
+from ..utils.nga_content import RenderedContent, render_nga_content
 from .base import BaseParser
 
 
@@ -359,9 +360,6 @@ class NgaParser(BaseParser):
         43: "23.gif",
     }
 
-    # [img] 标签正则
-    _IMG_PATTERN = re.compile(r"\[img\](.*?)\[/img\]", re.IGNORECASE)
-
     def _resolve_img_url(self, src: str, attachment_base: str | None = None) -> str:
         """将 NGA 图片路径转为完整 URL"""
         src = src.strip()
@@ -370,7 +368,7 @@ class NgaParser(BaseParser):
             return f"{base}/{src[2:].lstrip('/')}"
         elif src.startswith("//"):
             return f"https:{src}"
-        elif src.startswith(("http://", "https://")):
+        elif src.lower().startswith(("http://", "https://")):
             return src
         else:
             return f"{base}/{src.lstrip('/')}"
@@ -388,7 +386,10 @@ class NgaParser(BaseParser):
         elif not value.startswith(("http://", "https://")):
             value = f"https://{value.lstrip('/')}"
 
-        parsed = urlparse(value)
+        try:
+            parsed = urlparse(value)
+        except ValueError:
+            return cls.ATTACH_BASE
         hostname = (parsed.hostname or "").lower().rstrip(".")
         if parsed.scheme not in {"http", "https"} or hostname not in cls.ATTACHMENT_HOSTS:
             logger.warning("[NgaParser] API 返回了不受信任的附件基址，使用默认值")
@@ -401,25 +402,20 @@ class NgaParser(BaseParser):
         return f"https://{hostname}{path}"
 
     @classmethod
-    def _smiley_repl(cls, match: re.Match) -> str:
-        """将 [s:series:name] 或 [s:N] 转为 NGA CDN 表情图片 <img>"""
-        inner = html.unescape(match.group(1))
-        if inner.isdigit():
+    def _smiley_url(cls, inner: str) -> str | None:
+        """只接受已知表情编号或名称，其余保留为正文。"""
+        if re.fullmatch(r"[0-9]{1,3}", inner):
             filename = cls._NGA_SMILES_0.get(int(inner))
         else:
             parts = inner.split(":", 1)
-            if len(parts) == 2:
-                filename = cls._NGA_SMILES.get(parts[0], {}).get(parts[1])
-            else:
-                filename = None
-        if not filename:
-            return ""
-        url = f"{cls.SMILE_BASE}{filename}"
-        return f'<img class="nga-smiley" src="{url}" alt="{html.escape(inner, quote=True)}">'
+            filename = (
+                cls._NGA_SMILES.get(parts[0].lower(), {}).get(parts[1]) if len(parts) == 2 else None
+            )
+        return f"{cls.SMILE_BASE}{filename}" if filename else None
 
     @staticmethod
     def _safe_url(url: str) -> str:
-        value = html.unescape(url).strip()
+        value = url.strip()
         if re.search(r"[\x00-\x20\x7f\"'<>\\]", value):
             return "#"
         try:
@@ -437,173 +433,17 @@ class NgaParser(BaseParser):
             return "#"
         return html.escape(value, quote=True)
 
-    @staticmethod
-    def _safe_color(color: str) -> str:
-        color = html.unescape(color).strip()
-        if re.fullmatch(r"#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?|[a-zA-Z]+", color):
-            return color
-        rgb_match = re.fullmatch(r"rgb\((\d+),\s*(\d+),\s*(\d+)\)", color)
-        if rgb_match and all(0 <= int(component) <= 255 for component in rgb_match.groups()):
-            return color
-        return "#e0e0e0"
-
-    @staticmethod
-    def _safe_align(align: str) -> str | None:
-        value = html.unescape(align).strip().lower()
-        return value if value in {"left", "right", "center", "justify", "start", "end"} else None
-
-    @staticmethod
-    def _safe_size(size: str) -> int | None:
-        try:
-            value = int(size)
-        except ValueError:
-            return None
-        return value if 50 <= value <= 200 else None
+    def _render_content(self, content: str, attachment_base: str | None = None) -> RenderedContent:
+        return render_nga_content(
+            content or "",
+            image_url=lambda value: self._resolve_img_url(value, attachment_base),
+            safe_url=self._safe_url,
+            smiley_url=self._smiley_url,
+        )
 
     def _content_to_html(self, content: str, attachment_base: str | None = None) -> str:
-        """将 NGA 内容（HTML + BBCode 混合）转为 HTML"""
-        if not content:
-            return ""
-        text = content
-
-        # 1. 保留换行，清理所有 HTML 标签
-        text = re.sub(r"<br\s*/?>", "\n", text, flags=re.IGNORECASE)
-        text = re.sub(r"<[^>]+>", "", text)
-
-        # 2. 实体先解码再统一转义：emoji 保持可见，编码后的标签仍只能作为文本。
-        text = html.escape(html.unescape(text), quote=True)
-
-        # 3. NGA 表情 [s:series:name] 或 [s:N] → <img>
-        text = re.sub(r"\[s:(.{1,20}?)\]", self._smiley_repl, text, flags=re.IGNORECASE)
-
-        # 4. [img] → <img class="nga-inline-img">
-        def _img_repl(m: re.Match) -> str:
-            src = self._resolve_img_url(html.unescape(m.group(1)).strip(), attachment_base)
-            return f'<img class="nga-inline-img" src="{self._safe_url(src)}">'
-
-        text = re.sub(r"\[img\](.*?)\[/img\]", _img_repl, text, flags=re.IGNORECASE)
-
-        # 5. [quote=xxx] 或 [quote] → blockquote（截断超长内容）
-        def _quote_repl(m: re.Match) -> str:
-            inner = m.group(1).strip()
-            return f'<blockquote class="nga-quote">{inner}</blockquote>'
-
-        text = re.sub(
-            r"\[quote(?:=[^\]]+)?\](.*?)\[/quote\]",
-            _quote_repl,
-            text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-
-        # 6. 格式化标签
-        text = re.sub(r"\[b\](.*?)\[/b\]", r"<strong>\1</strong>", text, flags=re.IGNORECASE)
-        text = re.sub(r"\[i\](.*?)\[/i\]", r"<em>\1</em>", text, flags=re.IGNORECASE)
-        text = re.sub(r"\[u\](.*?)\[/u\]", r"<u>\1</u>", text, flags=re.IGNORECASE)
-        text = re.sub(r"\[s\](.*?)\[/s\]", r"<s>\1</s>", text, flags=re.IGNORECASE)
-
-        # 7. [color] / [size]
-        text = re.sub(
-            r"\[color=([^\]]+)\](.*?)\[/color\]",
-            lambda m: f'<span style="color:{self._safe_color(m.group(1))}">{m.group(2)}</span>',
-            text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        text = re.sub(
-            r"\[size=(\d+)(%?)\](.*?)\[/size\]",
-            lambda m: (
-                f'<span style="font-size:{size}%">{m.group(3)}</span>'
-                if (size := self._safe_size(m.group(1))) is not None
-                else m.group(3)
-            ),
-            text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-
-        # 8. [url]
-        text = re.sub(
-            r"\[url=([^\]]+)\](.*?)\[/url\]",
-            lambda m: f'<a class="nga-link" href="{self._safe_url(m.group(1))}">{m.group(2)}</a>',
-            text,
-            flags=re.IGNORECASE,
-        )
-        text = re.sub(
-            r"\[url\](.*?)\[/url\]",
-            lambda m: f'<a class="nga-link" href="{self._safe_url(m.group(1))}">{m.group(1)}</a>',
-            text,
-            flags=re.IGNORECASE,
-        )
-
-        # 9. [code]
-        text = re.sub(
-            r"\[code\](.*?)\[/code\]",
-            r'<pre class="nga-code">\1</pre>',
-            text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-
-        # 10. [list][*]...[/list]
-        def _list_repl(m: re.Match) -> str:
-            items = [i.strip() for i in re.split(r"\[\*\]", m.group(1)) if i.strip()]
-            lis = "".join(f"<li>{item}</li>" for item in items)
-            return f'<ul class="nga-list">{lis}</ul>'
-
-        text = re.sub(
-            r"\[list\](.*?)\[/list\]",
-            _list_repl,
-            text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        text = re.sub(r"\[\*\]", "• ", text)
-
-        # 11. [collapse=title]content[/collapse]
-        def _collapse_repl(m: re.Match) -> str:
-            return (
-                f'<div class="nga-collapse">'
-                f'<div class="nga-collapse-title">{m.group(1)}</div>'
-                f'<div class="nga-collapse-body">{m.group(2).strip()}</div>'
-                f"</div>"
-            )
-
-        text = re.sub(
-            r"\[collapse=([^\]]+)\](.*?)\[/collapse\]",
-            _collapse_repl,
-            text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-
-        # 12. [align=xxx]
-        text = re.sub(
-            r"\[align=([^\]]+)\](.*?)\[/align\]",
-            lambda m: (
-                f'<div style="text-align:{align}">{m.group(2)}</div>'
-                if (align := self._safe_align(m.group(1))) is not None
-                else m.group(2)
-            ),
-            text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-
-        # 13. [table][tr][td]
-        text = re.sub(
-            r"\[table\](.*?)\[/table\]",
-            r'<table class="nga-table">\1</table>',
-            text,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
-        text = re.sub(r"\[tr\](.*?)\[/tr\]", r"<tr>\1</tr>", text, flags=re.IGNORECASE | re.DOTALL)
-        text = re.sub(r"\[td\](.*?)\[/td\]", r"<td>\1</td>", text, flags=re.IGNORECASE | re.DOTALL)
-
-        # 14. 辅助链接标签 → 保留内容
-        text = re.sub(r"\[tid=\d+\](.*?)\[/tid\]", r"\1", text, flags=re.IGNORECASE)
-        text = re.sub(r"\[pid=[^\]]+\](.*?)\[/pid\]", r"\1", text, flags=re.IGNORECASE)
-
-        # 15. catch-all：移除所有剩余 BBCode（含 [xxx:xxx] 含冒号格式）
-        text = re.sub(r"\[/?[\w][\w:]*(?:=[^\]]*)?\]", "", text)
-
-        # 16. 换行 → <br>，合并多余换行
-        text = text.replace("\n", "<br>")
-        text = re.sub(r"(<br>\s*){3,}", "<br><br>", text)
-        return text.strip()
+        """将已配对的 NGA BBCode 转为 HTML，其余方括号内容作为正文保留。"""
+        return self._render_content(content, attachment_base).html
 
     @staticmethod
     def _truncate_and_close(text: str, error_pos: int) -> str:
@@ -709,7 +549,7 @@ class NgaParser(BaseParser):
         if not isinstance(raw_url, str):
             return None
 
-        value = html.unescape(raw_url).strip()
+        value = raw_url.strip()
         if not value:
             return None
         if value.startswith("//"):
@@ -717,7 +557,10 @@ class NgaParser(BaseParser):
         elif value.startswith(("/", "./", "../")):
             value = urljoin(base_url or f"{cls.API_BASE}/", value)
 
-        parsed = urlparse(value)
+        try:
+            parsed = urlparse(value)
+        except ValueError:
+            return None
         if parsed.scheme == "http" and cls._is_nga_host(parsed.hostname):
             value = parsed._replace(scheme="https").geturl()
             parsed = urlparse(value)
@@ -807,7 +650,7 @@ class NgaParser(BaseParser):
             with Image.open(io.BytesIO(data)) as image:
                 image_format = image.format
                 image.verify()
-        except (UnidentifiedImageError, OSError, ValueError):
+        except (UnidentifiedImageError, Image.DecompressionBombError, OSError, ValueError):
             return None
         if not image_format:
             return None
@@ -899,9 +742,7 @@ class NgaParser(BaseParser):
                     continue
 
         host = urlparse(normalized).hostname or "unknown"
-        logger.warning(
-            f"[NgaParser] 图片预取失败: host={host}, error={type(last_error).__name__}"
-        )
+        logger.warning(f"[NgaParser] 图片预取失败: host={host}, error={type(last_error).__name__}")
         self._image_cache[normalized] = None
         return None
 
@@ -931,11 +772,22 @@ class NgaParser(BaseParser):
         if not isinstance(attachs, dict):
             return images
 
-        for key in sorted(attachs.keys(), key=lambda x: int(x) if str(x).isdigit() else 0):
+        def attachment_order(key: object) -> int:
+            try:
+                return int(str(key))
+            except ValueError:
+                return 0
+
+        for key in sorted(attachs.keys(), key=attachment_order):
             attach = attachs[key]
             if isinstance(attach, dict) and attach.get("type") == "img" and attach.get("attachurl"):
-                url = self._resolve_img_url(str(attach["attachurl"]), attachment_base)
-                hostname = (urlparse(url).hostname or "").lower().rstrip(".")
+                url = self._resolve_img_url(
+                    html.unescape(str(attach["attachurl"])), attachment_base
+                )
+                try:
+                    hostname = (urlparse(url).hostname or "").lower().rstrip(".")
+                except ValueError:
+                    continue
                 if hostname not in self.ATTACHMENT_HOSTS:
                     logger.warning("[NgaParser] 忽略不受信任的附件地址")
                     continue
@@ -1098,7 +950,7 @@ class NgaParser(BaseParser):
             raise ValueError("NGA API 连续两次返回无效响应")
 
         inner = data["data"]
-        subject = thread.get("subject") or first_post.get("subject") or "无标题"
+        subject = html.unescape(str(thread.get("subject") or first_post.get("subject") or "无标题"))
         replies = thread.get("replies")
         if replies is None:
             replies = first_post.get("replies", 0)
@@ -1115,7 +967,7 @@ class NgaParser(BaseParser):
 
         author_name = next(
             (
-                str(value).strip()
+                html.unescape(str(value)).strip()
                 for value in (
                     user.get("username"),
                     thread.get("author"),
@@ -1126,23 +978,21 @@ class NgaParser(BaseParser):
             f"UID {author_id}" if author_id else "未知用户",
         )
         raw_avatar = user.get("avatar") or thread.get("avatar") or first_post.get("avatar") or ""
-        avatar_url = self._normalize_avatar_url(raw_avatar, f"{self.API_BASE}/")
+        avatar_url = self._normalize_avatar_url(html.unescape(str(raw_avatar)), f"{self.API_BASE}/")
 
-        forum_info = inner.get("__F", {})
-        forum_name = forum_info.get("name", "")
+        forum_info = inner.get("__F")
+        forum_name = (
+            html.unescape(str(forum_info.get("name") or "")) if isinstance(forum_info, dict) else ""
+        )
 
-        raw_content = first_post.get("content", "")
+        raw_content = str(first_post.get("content") or "")
         post_date = str(first_post.get("postdate", "") or "")
 
         attachment_base = self._attachment_base_from_response(inner)
-        html_content = self._content_to_html(raw_content, attachment_base)
+        content = self._render_content(raw_content, attachment_base)
+        html_content = content.html
         media_urls = self._extract_images(first_post, attachment_base)
-        content_image_urls = re.findall(
-            r'<img class="nga-(?:smiley|inline-img)" src="([^"]+)"',
-            html_content,
-            flags=re.IGNORECASE,
-        )
-        content_image_urls = [html.unescape(url) for url in content_image_urls]
+        content_image_urls = list(content.image_urls)
         await self._prefetch_images(
             content_image_urls + [str(media.get("url", "")) for media in media_urls],
             configured_cookie,
@@ -1221,9 +1071,7 @@ class NgaParser(BaseParser):
                 if fetched:
                     files.append(
                         MediaFile(
-                            filename=(
-                                f"nga_{media_info.resource_id}_{idx}.{fetched.extension}"
-                            ),
+                            filename=(f"nga_{media_info.resource_id}_{idx}.{fetched.extension}"),
                             data=fetched.data,
                             media_type="image",
                         )

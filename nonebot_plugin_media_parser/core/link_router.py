@@ -9,6 +9,9 @@ from typing import Type
 
 from ..parsers.base import BaseParser
 
+# 支持省略协议的独立链接，但不从其他域名、路径或用户名中截取域名。
+_URL_PREFIX = r"(?<![A-Za-z0-9_.~:/@%+\-])(?:https?://)?"
+
 
 class LinkRouter:
     """链接识别与路由"""
@@ -16,27 +19,32 @@ class LinkRouter:
     # 链接匹配规则
     PATTERNS: dict[str, list[re.Pattern]] = {
         "twitter": [
-            re.compile(r"(?:https?://)?(?:www\.)?(?:twitter|x)\.com/\w+/status/(\d+)"),
-            re.compile(r"(?:https?://)?(?:vx|fx)twitter\.com/\w+/status/(\d+)"),
-            re.compile(r"(?:https?://)?fixupx\.com/\w+/status/(\d+)"),
+            re.compile(_URL_PREFIX + r"(?:www\.)?(?:twitter|x)\.com/\w+/status/(\d+)", re.IGNORECASE),
+            re.compile(_URL_PREFIX + r"(?:vx|fx)twitter\.com/\w+/status/(\d+)", re.IGNORECASE),
+            re.compile(_URL_PREFIX + r"fixupx\.com/\w+/status/(\d+)", re.IGNORECASE),
         ],
         "pixiv": [
-            re.compile(r"(?:https?://)?(?:www\.)?pixiv\.net/(?:en/)?artworks/(\d+)"),
-            re.compile(r"(?:https?://)?(?:www\.)?pixiv\.net/member_illust\.php\?.*illust_id=(\d+)"),
-            re.compile(r"(?:https?://)?(?:www\.)?phixiv\.net/(?:en/)?artworks/(\d+)"),
+            re.compile(_URL_PREFIX + r"(?:www\.)?pixiv\.net/(?:en/)?artworks/(\d+)", re.IGNORECASE),
+            re.compile(
+                _URL_PREFIX + r"(?:www\.)?pixiv\.net/member_illust\.php\?"
+                r"(?:[A-Za-z0-9_.~%+\-]+=[^&\s#，。；！？、：）】》]*&)*?illust_id=(\d+)",
+                re.IGNORECASE,
+            ),
+            re.compile(_URL_PREFIX + r"(?:www\.)?phixiv\.net/(?:en/)?artworks/(\d+)", re.IGNORECASE),
         ],
         "ehentai": [
-            re.compile(r"(?:https?://)?e[x-]?hentai\.org/g/(\d+)/([a-f0-9]+)"),
+            re.compile(_URL_PREFIX + r"e[x-]?hentai\.org/g/(\d+)/([a-f0-9]+)", re.IGNORECASE),
         ],
         "nga": [
             re.compile(
-                r"(?:https?://)?(?:bbs\.nga\.cn|ngabbs\.com|nga\.178\.com)"
-                r"/read\.php\?(?:[^&\s#]+=[^&\s#]*&)*tid=(\d+)(?:[&#][^\s]*)?"
+                _URL_PREFIX + r"(?:bbs\.nga\.cn|ngabbs\.com|nga\.178\.com)"
+                r"/read\.php\?(?:[^&\s#]+=[^&\s#]*&)*tid=(\d+)(?:[&#][^\s]*)?",
+                re.IGNORECASE,
             ),
         ],
         "jm": [
             re.compile(r"\bjm(\d+)\b", re.IGNORECASE),
-            re.compile(r"(?:https?://)?(?:18comic|jmcomic)\.[^\s/]+/album/(\d+)", re.IGNORECASE),
+            re.compile(_URL_PREFIX + r"(?:18comic|jmcomic)\.[A-Za-z0-9.-]+/album/(\d+)", re.IGNORECASE),
         ],
         "magnet": [
             # 中文标点直接结束 URI；ASCII 标点在匹配后仅从尾部剥离

@@ -46,6 +46,7 @@ class MediaInfo(BaseModel):
     date: str = ""  # 发布日期
     replies_count: int | None = None  # 回复数
     quote_tweet: dict | None = None  # 引用推文数据 (QRT)
+    retweet_tweet: dict | None = None  # 转推原文
     reply_to_user: str | None = None  # 被回复的用户名
     reply_to_tweet: dict | None = None  # 被回复的推文数据
     reply_chain: list[dict] = []  # 完整回复链（从源头到直接父推文）

@@ -12,6 +12,8 @@ from nonebot import logger
 
 from ..config import MediaParserConfig
 from ..models.media import MediaInfo
+from ..utils.text import html_to_plain_text
+from ..utils.twitter_context import iter_twitter_contexts
 
 # 思维链标签正则（匹配 <think>...</think>，包括跨行）
 _THINK_TAG_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
@@ -20,8 +22,6 @@ _THINK_TAG_PATTERN = re.compile(r"<think>.*?</think>", re.DOTALL)
 _URL_PATTERN = re.compile(r"https?://\S+")
 _HASHTAG_PATTERN = re.compile(r"#\S+")
 _MENTION_PATTERN = re.compile(r"@\S+")
-_HTML_TAG_PATTERN = re.compile(r"<[^>]+>")
-_BBCODE_PATTERN = re.compile(r"\[/?[^\]]+\]")
 
 
 class Translator:
@@ -51,7 +51,7 @@ class Translator:
     def _get_translatable_text_length(text: str) -> int:
         """
         计算文本中可翻译内容的字符数
-        排除：URL、#标签、@提及、HTML标签、BBCode标签
+        输入为纯文本，仅排除 URL、#标签和 @提及
 
         参数:
             text: 原始文本
@@ -65,11 +65,29 @@ class Translator:
         cleaned = _URL_PATTERN.sub("", cleaned)
         cleaned = _HASHTAG_PATTERN.sub("", cleaned)
         cleaned = _MENTION_PATTERN.sub("", cleaned)
-        cleaned = _HTML_TAG_PATTERN.sub("", cleaned)
-        cleaned = _BBCODE_PATTERN.sub("", cleaned)
         # 移除多余空白后统计字符数
         cleaned = cleaned.strip()
         return len(cleaned)
+
+    @staticmethod
+    def _twitter_text_groups(media_info: MediaInfo) -> list[tuple[str, list[dict | None]]]:
+        """同 ID 同正文请求一次，保留每个展示位置供译文回填。None 代表主推。"""
+        groups: dict[tuple[str, str], tuple[str, list[dict | None]]] = {}
+
+        def add(tweet_id: object, text: object, target: dict | None) -> None:
+            if not isinstance(text, str) or not text.strip():
+                return
+            identifier = str(tweet_id) if isinstance(tweet_id, (str, int)) else ""
+            key = (identifier, text)
+            if key not in groups:
+                groups[key] = (text, [])
+            groups[key][1].append(target)
+
+        add(media_info.resource_id, media_info.description, None)
+        for context in iter_twitter_contexts(media_info):
+            # 达到展开上限的节点可能仍有已取得的正文，照常翻译这部分文字。
+            add(context.get("tweet_id"), context.get("text"), context)
+        return list(groups.values())
 
     @staticmethod
     def should_auto_translate(media_info: MediaInfo, min_chars: int) -> bool:
@@ -91,11 +109,7 @@ class Translator:
 
         # 各平台的文本字段
         if media_info.platform == "twitter":
-            total_chars += calc(media_info.description)
-            if media_info.quote_tweet:
-                total_chars += calc(media_info.quote_tweet.get("text", ""))
-            for reply_tweet in media_info.reply_chain:
-                total_chars += calc(reply_tweet.get("text", ""))
+            total_chars += sum(calc(text) for text, _ in Translator._twitter_text_groups(media_info))
         elif media_info.platform == "pixiv":
             total_chars += calc(media_info.title)
             total_chars += calc(media_info.description)
@@ -103,7 +117,7 @@ class Translator:
             total_chars += calc(media_info.title)
         elif media_info.platform == "nga":
             total_chars += calc(media_info.title)
-            total_chars += calc(media_info.description)
+            total_chars += calc(html_to_plain_text(media_info.description))
         elif media_info.platform == "jm":
             total_chars += calc(media_info.title)
             total_chars += calc(media_info.description)
@@ -250,30 +264,17 @@ class Translator:
         # 收集需要翻译的文本
         texts: dict[str, str] = {}
         field_mapping: dict[str, str] = {}  # 编号 -> 字段名映射
+        twitter_targets: dict[str, list[dict | None]] = {}
 
         platform = media_info.platform
         counter = 1
 
         if platform == "twitter":
-            # 推文正文
-            if media_info.description:
+            for text, targets in self._twitter_text_groups(media_info):
                 key = str(counter)
-                texts[key] = media_info.description
-                field_mapping[key] = "description"
-                counter += 1
-            # 引用推文
-            if media_info.quote_tweet and media_info.quote_tweet.get("text"):
-                key = str(counter)
-                texts[key] = media_info.quote_tweet["text"]
-                field_mapping[key] = "quote_tweet.text"
-                counter += 1
-            # 回复链
-            for index, reply_tweet in enumerate(media_info.reply_chain):
-                if not reply_tweet.get("text"):
-                    continue
-                key = str(counter)
-                texts[key] = reply_tweet["text"]
-                field_mapping[key] = f"reply_chain.{index}.text"
+                texts[key] = text
+                field_mapping[key] = "twitter.text"
+                twitter_targets[key] = targets
                 counter += 1
 
         elif platform == "pixiv":
@@ -301,9 +302,10 @@ class Translator:
                 texts[key] = media_info.title
                 field_mapping[key] = "title"
                 counter += 1
-            if media_info.description:
+            description = html_to_plain_text(media_info.description)
+            if description:
                 key = str(counter)
-                texts[key] = media_info.description
+                texts[key] = description
                 field_mapping[key] = "description"
                 counter += 1
 
@@ -335,21 +337,16 @@ class Translator:
             if not field or translation is None:
                 continue
 
-            if field == "title":
+            if field == "twitter.text":
+                for target in twitter_targets[key]:
+                    if target is None:
+                        media_info.translated_description = translation
+                    else:
+                        target["translated_text"] = translation
+            elif field == "title":
                 media_info.translated_title = translation
             elif field == "description":
                 media_info.translated_description = translation
-            elif field == "quote_tweet.text" and media_info.quote_tweet:
-                media_info.quote_tweet["translated_text"] = translation
-            elif field.startswith("reply_chain."):
-                parts = field.split(".")
-                if len(parts) == 3 and parts[2] == "text":
-                    try:
-                        reply_index = int(parts[1])
-                    except ValueError:
-                        continue
-                    if 0 <= reply_index < len(media_info.reply_chain):
-                        media_info.reply_chain[reply_index]["translated_text"] = translation
 
         if media_info.reply_chain:
             media_info.reply_to_tweet = media_info.reply_chain[-1]
