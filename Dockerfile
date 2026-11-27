@@ -24,30 +24,12 @@ ARG CN_APT_MIRROR=mirrors.ustc.edu.cn
 ARG CN_PYPI_INDEX_URL=https://mirrors.ustc.edu.cn/pypi/simple
 ARG CN_PLAYWRIGHT_DOWNLOAD_HOST=https://npmmirror.com/mirrors/playwright
 
-# 安装系统依赖（Playwright/Chromium 需要）
+# 安装系统字体与 FFmpeg（Chromium 运行时系统依赖由下方 playwright install --with-deps 按 Debian 版本自动安装）
 RUN if [ "$USE_CN_MIRROR" = "true" ]; then \
         sed -i "s|deb.debian.org|$CN_APT_MIRROR|g" \
             /etc/apt/sources.list.d/debian.sources; \
     fi \
     && apt-get update && apt-get install -y --no-install-recommends \
-    # Playwright 依赖
-    libnss3 \
-    libnspr4 \
-    libatk1.0-0 \
-    libatk-bridge2.0-0 \
-    libcups2 \
-    libdrm2 \
-    libdbus-1-3 \
-    libxkbcommon0 \
-    libatspi2.0-0 \
-    libxcomposite1 \
-    libxdamage1 \
-    libxfixes3 \
-    libxrandr2 \
-    libgbm1 \
-    libasound2 \
-    libpango-1.0-0 \
-    libcairo2 \
     # 字体支持
     fonts-noto-cjk \
     fonts-noto-color-emoji \

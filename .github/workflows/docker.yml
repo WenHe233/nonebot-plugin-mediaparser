@@ -32,10 +32,10 @@ jobs:
         run: python -m pip install --upgrade pip setuptools wheel && python -m pip install ".[dev]"
 
       - name: Run ruff lint
-        run: ruff check .
+        run: python -m ruff check .
 
       - name: Run unit tests
-        run: pytest -v
+        run: python -m pytest -v
 
   docker:
     needs: test
@@ -71,18 +71,7 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
             type=sha,prefix=sha-
 
-      - name: Build and push Docker image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          platforms: linux/amd64
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-
-      - name: Load Docker image from Buildx cache for smoke test
+      - name: Build Docker image for smoke test
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -91,6 +80,18 @@ jobs:
           push: false
           tags: nonebot-plugin-mediaparser:smoke
           cache-from: type=gha
+          cache-to: type=gha,mode=max
 
       - name: Smoke test Docker image
         run: docker run --rm nonebot-plugin-mediaparser:smoke python -c "import bot; import nonebot_plugin_media_parser as p; assert '~telegram' in p.__plugin_meta__.supported_adapters"
+
+      - name: Push Docker image to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
