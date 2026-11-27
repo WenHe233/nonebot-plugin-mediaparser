@@ -48,12 +48,16 @@ class MediaParserConfig(BaseModel):
     # 是否使用合并转发发送（减少刷屏）
     media_parser_forward_message: bool = False
     media_parser_forward_retry_times: int = 0
+    # Telegram 普通会话（群组 / 超级群 / 话题群 / 非转发私聊）是否对媒体与文本启用防剧透遮罩（Spoiler）
+    media_parser_telegram_spoiler: bool = False
     media_parser_relay_enabled: bool = False
     media_parser_relay_source_user_id: Set[int] = set()
     media_parser_relay_target_group_ids: Set[int] = set()
     media_parser_relay_target_private_ids: Set[int] = set()
     # 转发多群时对图片注入不同随机字节，使各群哈希各异（缓解相同图片被去重的风控问题）
     media_parser_relay_unique_image: bool = False
+    # Telegram 私聊来源转发（Relay）目标投递是否对媒体与文本启用防剧透遮罩（Spoiler）
+    media_parser_telegram_relay_spoiler: bool = False
 
     # ========== 网络设置 ==========
     # 请求超时时间（秒）

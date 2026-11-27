@@ -30,7 +30,8 @@ from nonebot.adapters.telegram.event import (
     PrivateMessageEvent,
 )
 from nonebot.adapters.telegram.exception import ActionFailed, NetworkError
-from nonebot.adapters.telegram.message import Entity, File
+from nonebot.adapters.telegram.message import Entity, File, UnCombinFile
+from nonebot.adapters.telegram.model import MessageEntity
 from nonebot.drivers import Response
 from PIL import Image
 
@@ -50,6 +51,9 @@ from nonebot_plugin_media_parser.core.telegram import (
     TelegramImageReader,
     TelegramMediaGroupCache,
     TelegramRelayService,
+    apply_telegram_spoiler_to_message,
+    apply_telegram_spoiler_to_segment,
+    apply_telegram_spoiler_to_units,
     batch_telegram_units,
     extract_telegram_text,
     fits_telegram_photo,
@@ -1139,4 +1143,618 @@ async def test_self_message_ignored_and_negative_group_exempt_from_rate_limit(mo
     await plugin.handle_message(bot, exempt_ev)
     limiter.check_and_count.assert_not_called()
     assert [api for api, _ in calls] == ["send_photo"]
+
+
+@pytest.mark.asyncio
+async def test_spoiler_segments_and_real_telegram_bot_api_calls_and_http_payloads(monkeypatch):
+    """验证真实 TelegramBot.send / send_to 与 TelegramAdapter._call_api 对单文件及相册 Spoiler 的完整序列化。"""
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+
+    # 1. 非 photo/video/animation 媒体段绝不设置 has_spoiler
+    for non_spoiler_seg in (
+        File.document(("doc.png", make_png(600, 9600))),
+        File.voice(("v.ogg", b"ogg")),
+        File.audio(("a.mp3", b"mp3")),
+        UnCombinFile.sticker(("s.webp", b"webp")),
+        UnCombinFile("sticker", {"file": "stk_id", "has_spoiler": True}),
+        UnCombinFile.video_note(("vn.mp4", b"mp4")),
+        UnCombinFile("video_note", {"file": "vn_id", "has_spoiler": True}),
+    ):
+        rewritten = apply_telegram_spoiler_to_segment(non_spoiler_seg)
+        assert "has_spoiler" not in rewritten.data
+
+    # 2. 真实 TelegramAdapter._call_api HTTP 请求体校验（在 monkeypatch BaseBot.call_api 之前执行，确保 multipart/json 序列化完整走到底层）
+    ev = make_tg_update_event(chat_id=-100444, message_id=88, text="https://x.com/u/status/1")
+    captured_requests = []
+    adapter = object.__new__(TelegramAdapter)
+    adapter.adapter_config = SimpleNamespace(proxy=None)
+
+    async def fake_request(request):
+        captured_requests.append(request)
+        url_str = str(request.url)
+        if url_str.endswith("/sendMediaGroup"):
+            return Response(200, content=json.dumps({"ok": True, "result": []}).encode("utf-8"))
+        msg_payload = {
+            "message_id": 1,
+            "date": 1700000000,
+            "chat": {"id": -100444, "type": "supergroup"},
+            "text": "ok",
+        }
+        return Response(200, content=json.dumps({"ok": True, "result": msg_payload}).encode("utf-8"))
+
+    adapter.request = fake_request  # type: ignore[method-assign]
+    real_http_bot = TelegramBot(adapter, "123456", config=BotConfig(token="123456:TEST_TOKEN"))
+
+    await tg_core.dispatch_telegram_units(
+        real_http_bot,
+        ev,
+        [
+            TelegramMessage([File.photo(("c.png", make_png(20, 20))), Entity.text("标题")]),
+            File.photo(("p1.png", make_png(20, 20))),
+            File.photo(("p2.png", make_png(22, 20))),
+            File.animation(("a.gif", make_gif())),
+            File.video(("v.mp4", b"mp4")),
+            Entity.text("正文"),
+        ],
+        platform="twitter",
+        resource_id="1",
+        spoiler=True,
+    )
+    assert len(captured_requests) == 5
+    assert json.loads(captured_requests[0].data["has_spoiler"]) is True
+    assert json.loads(captured_requests[0].data["caption_entities"]) == [
+        {"type": "spoiler", "offset": 0, "length": 2}
+    ]
+    media_json = json.loads(captured_requests[1].data["media"])
+    assert [m["has_spoiler"] for m in media_json] == [True, True]
+    assert json.loads(captured_requests[2].data["has_spoiler"]) is True
+    assert json.loads(captured_requests[3].data["has_spoiler"]) is True
+    assert json.loads(captured_requests[4].json["entities"]) == [
+        {"type": "spoiler", "offset": 0, "length": 2}
+    ]
+
+    # 3. 真实 TelegramBot + BaseBot.call_api 拦截：验证 send_photo / send_video / send_animation / send_media_group / send_document / send_message
+    bot, calls = make_real_tg_bot(monkeypatch)
+
+    card_msg = TelegramMessage(
+        [
+            File.photo(("card.png", make_png(40, 40))),
+            Entity.text("🎉画廊标题"),
+        ]
+    )
+    oversized_doc_with_caption = TelegramMessage(
+        [
+            File.document(("tall_card.png", make_png(600, 9600))),
+            Entity.text("超长卡标题"),
+        ]
+    )
+    units = [
+        card_msg,
+        oversized_doc_with_caption,
+        File.photo(("p1.png", make_png(20, 20))),
+        File.video(("v1.mp4", b"video-bytes")),
+        File.animation(("a1.gif", make_gif())),
+        File.video(("v_single.mp4", b"single-video-bytes")),
+        File.document(("d1.png", make_png(600, 9600))),
+        File.document(("d2.png", make_png(601, 9600))),
+        Entity.text("独立剧透文本 🚀"),
+    ]
+
+    res = await tg_core.dispatch_telegram_units(
+        bot,
+        ev,
+        units,
+        platform="twitter",
+        resource_id="1",
+        spoiler=True,
+    )
+    assert res.status == "success"
+    assert [api for api, _ in calls] == [
+        "send_photo",
+        "send_document",
+        "send_media_group",
+        "send_animation",
+        "send_video",
+        "send_media_group",
+        "send_message",
+    ]
+
+    # 单张卡片 photo：必须通过顶层 kwargs 传入 has_spoiler=True，且 caption_entities 为 spoiler（含 UTF-16 emoji 长度）
+    _, photo_data = calls[0]
+    assert photo_data["has_spoiler"] is True
+    assert photo_data["caption"] == "🎉画廊标题"
+    assert photo_data["caption_entities"] == [
+        MessageEntity(type="spoiler", offset=0, length=len("🎉画廊标题".encode("utf-16-le")) // 2)
+    ]
+
+    # 超限降级单张 document：绝不传 has_spoiler，但 caption 仍为 spoiler
+    _, doc_data = calls[1]
+    assert doc_data.get("has_spoiler") is None
+    assert "has_spoiler" not in {k: v for k, v in doc_data.items() if v is not None}
+    assert doc_data["caption"] == "超长卡标题"
+    assert doc_data["caption_entities"] == [
+        MessageEntity(type="spoiler", offset=0, length=len("超长卡标题"))
+    ]
+
+    # photo + video 相册：send_media_group 顶层无 has_spoiler，每个 InputMedia 分项 has_spoiler=True
+    _, album_data = calls[2]
+    assert "has_spoiler" not in album_data
+    assert len(album_data["media"]) == 2
+    assert all(item.has_spoiler is True for item in album_data["media"])
+
+    # 单张 animation 与单条 video：均收到顶层 has_spoiler=True
+    assert calls[3][1]["has_spoiler"] is True
+    assert calls[4][1]["has_spoiler"] is True
+
+    # 多文档 send_media_group：InputMediaDocument 校验通过且不含 has_spoiler
+    _, doc_group_data = calls[5]
+    assert len(doc_group_data["media"]) == 2
+    assert all(not hasattr(item, "has_spoiler") for item in doc_group_data["media"])
+
+    # 独立文本 send_message：entities 为 MessageEntity(type="spoiler")
+    _, text_data = calls[6]
+    expected_utf16_len = len("独立剧透文本 🚀".encode("utf-16-le")) // 2
+    assert text_data["text"] == "独立剧透文本 🚀"
+    assert text_data["entities"] == [
+        MessageEntity(type="spoiler", offset=0, length=expected_utf16_len)
+    ]
+
+    # 4. 相册 ActionFailed 回退单发时，每条单图仍保留 has_spoiler=True，且失败提示不加遮罩
+    def reject_album_and_second(api, data):
+        if api == "send_media_group":
+            raise ActionFailed("Bad Request: MEDIA_GROUP_INVALID")
+        if api == "send_photo" and data["photo"][0] == "media_2.png":
+            raise ActionFailed("Bad Request: PHOTO_INVALID_DIMENSIONS")
+        return None
+
+    fallback_bot, fb_calls = make_real_tg_bot(monkeypatch, api_handler=reject_album_and_second)
+    fb_album = TelegramMessage(
+        [
+            File.photo(("media_1.png", make_png(20, 20)), has_spoiler=True),
+            File.photo(("media_2.png", make_png(21, 20)), has_spoiler=True),
+            Entity.spoiler("相册标题"),
+        ]
+    )
+    fb_res = await tg_core.dispatch_telegram_units(
+        fallback_bot, ev, [fb_album], platform="twitter", resource_id="99", spoiler=True
+    )
+    assert fb_res == DeliveryResult(sent=1, failed=1)
+    assert [api for api, _ in fb_calls] == [
+        "send_media_group",
+        "send_photo",
+        "send_photo",
+        "send_message",
+    ]
+    assert fb_calls[1][1]["has_spoiler"] is True
+    assert fb_calls[1][1]["caption_entities"] == [
+        MessageEntity(type="spoiler", offset=0, length=4)
+    ]
+    assert fb_calls[2][1]["has_spoiler"] is True
+    # 投递异常汇报保持明文（不加 spoiler）
+    assert "部分发送失败" in fb_calls[3][1]["text"]
+    assert fb_calls[3][1]["entities"] is None
+
+    # 5. spoiler=False 时不传任何额外 kwargs，兼容仅接受 (event, msg) 签名的简易 Mock Bot
+    sent_simple = []
+
+    class StrictSignatureMockBot:
+        async def send(self, event_arg, msg_arg):
+            sent_simple.append((event_arg, msg_arg))
+            return {"message_id": 1}
+
+    strict_res = await tg_core.dispatch_telegram_units(
+        StrictSignatureMockBot(),  # type: ignore[arg-type]
+        ev,
+        [File.photo(("p.png", make_png(16, 16))), Entity.text("hi")],
+        platform="twitter",
+        spoiler=False,
+    )
+    assert strict_res.status == "success"
+    assert len(sent_simple) == 2
+
+
+@pytest.mark.asyncio
+async def test_normal_telegram_spoiler_switch_and_notice_scope_isolation(monkeypatch, tmp_path):
+    """验证 MEDIA_PARSER_TELEGRAM_SPOILER 覆盖解析/拼图/图片翻译，保持限速与失败提示明文，且不影响 Relay。"""
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    cfg = MediaParserConfig(
+        media_parser_telegram_spoiler=True,
+        media_parser_telegram_relay_spoiler=False,
+        media_parser_ehentai_enabled=True,
+        media_parser_translate_enabled=True,
+        media_parser_translate_api_key="sk-test",
+        media_parser_modify_hash=False,
+        media_parser_rate_limit_enabled=True,
+        media_parser_rate_limit_per_message=1,
+        media_parser_rate_limit_hourly=2,
+        media_parser_rate_limit_db_path=str(tmp_path / "spoiler_rl.db"),
+        media_parser_relay_enabled=True,
+        media_parser_relay_source_user_id={777},
+        media_parser_relay_target_group_ids={-100999},
+    )
+    limiter = RateLimiter(cfg)
+    await limiter.setup()
+    monkeypatch.setattr(plugin, "get_config", lambda: cfg)
+    monkeypatch.setattr(plugin, "get_limiter", lambda config: limiter)
+
+    eh_parser = SimpleNamespace(
+        parse=AsyncMock(
+            return_value=MediaInfo(
+                platform="ehentai",
+                resource_id="100/abc",
+                url="https://e-hentai.org/g/100/abc/",
+                title="EH Title",
+                title_jpn="日本語EHタイトル",
+            )
+        ),
+        download_media=AsyncMock(
+            return_value=[
+                MediaFile(filename="1.png", data=make_png(20, 20), media_type="image"),
+                MediaFile(filename="2.png", data=make_png(22, 20), media_type="image"),
+                MediaFile(filename="tall.png", data=make_png(600, 9600), media_type="image"),
+                MediaFile(filename="anim.gif", data=make_gif(), media_type="gif"),
+                MediaFile(filename="vid.mp4", data=b"mp4-video", media_type="video"),
+            ]
+        ),
+    )
+    failing_parser = SimpleNamespace(
+        parse=AsyncMock(side_effect= TimeoutError("upstream timed out")),
+        download_media=AsyncMock(return_value=[]),
+    )
+
+    def match_links(text: str):
+        out = []
+        if "e-hentai.org/g/100/abc" in text:
+            out.append(("ehentai", "100/abc", eh_parser))
+        if "x.com/fail/status/2" in text:
+            out.append(("twitter", "2", failing_parser))
+        return out
+
+    monkeypatch.setattr(plugin.LinkRouter, "match", match_links)
+    monkeypatch.setattr(
+        plugin.CardGenerator, "generate", AsyncMock(return_value=make_png(80, 60))
+    )
+    monkeypatch.setattr(
+        ImageTranslationSession,
+        "_request",
+        AsyncMock(side_effect=["图1译文", "图2译文", "长图译文", "动图译文"]),
+    )
+
+    bot, calls = make_real_tg_bot(monkeypatch)
+
+    try:
+        # 1. 群消息含 2 个链接（触发单条上限提示 = 明文）+ 翻译图片：
+        #    第 1 个链接正常解析并全部加遮罩（超限图除外），单条上限提示保持明文
+        ev = make_tg_update_event(
+            chat_id=-100555,
+            user_id=20001,
+            message_id=11,
+            text="翻译图片 https://e-hentai.org/g/100/abc/ https://x.com/fail/status/2",
+        )
+        await plugin.handle_message(bot, ev)
+
+        # 第 1 条为单条链接上限提示 -> 明文（entities is None）
+        assert calls[0][0] == "send_message"
+        assert "单条消息最多解析 1 个链接" in calls[0][1]["text"]
+        assert calls[0][1]["entities"] is None
+
+        # 卡片 send_photo -> has_spoiler=True + 标题 spoiler
+        assert calls[1][0] == "send_photo"
+        assert calls[1][1]["has_spoiler"] is True
+        assert calls[1][1]["caption"] == "日本語EHタイトル"
+        assert calls[1][1]["caption_entities"][0].type == "spoiler"
+
+        # 双图相册 send_media_group -> 每个 InputMediaPhoto 均 has_spoiler=True
+        assert calls[2][0] == "send_media_group"
+        assert all(m.has_spoiler is True for m in calls[2][1]["media"])
+
+        # 超限长图 send_document -> 无 has_spoiler
+        assert calls[3][0] == "send_document"
+        assert calls[3][1].get("has_spoiler") is None
+
+        # 动图 send_animation 与视频 send_video -> has_spoiler=True
+        assert calls[4][0] == "send_animation" and calls[4][1]["has_spoiler"] is True
+        assert calls[5][0] == "send_video" and calls[5][1]["has_spoiler"] is True
+
+        # 图片翻译文本输出 -> 全部带 spoiler entity
+        trans_msgs = [data for api, data in calls[6:] if api == "send_message"]
+        assert len(trans_msgs) == 4
+        assert all(
+            d["entities"] and d["entities"][0].type == "spoiler"
+            for d in trans_msgs
+        )
+
+        # 2. 第 2 次请求解析失败 -> 解析失败汇总保持明文（entities is None）
+        calls.clear()
+        fail_ev = make_tg_update_event(
+            chat_id=-100555,
+            user_id=20001,
+            message_id=12,
+            text="https://x.com/fail/status/2",
+        )
+        await plugin.handle_message(bot, fail_ev)
+        assert len(calls) == 1 and calls[0][0] == "send_message"
+        assert "解析失败" in calls[0][1]["text"]
+        assert calls[0][1]["entities"] is None
+
+        # 3. 第 3 次请求触发单独 `翻译图片` -> 命中每小时配额上限（2 次），限速提示保持明文！
+        calls.clear()
+        rl_img_ev = make_tg_update_event(
+            chat_id=-100555,
+            user_id=20001,
+            message_id=13,
+            caption="翻译图片",
+            photo_file_id="p_rl",
+        )
+        await plugin.handle_message(bot, rl_img_ev)
+        assert len(calls) == 1 and calls[0][0] == "send_message"
+        assert "每小时" in calls[0][1]["text"]
+        assert calls[0][1]["entities"] is None
+
+        # 4. 作用域隔离：MEDIA_PARSER_TELEGRAM_SPOILER=True 但 MEDIA_PARSER_TELEGRAM_RELAY_SPOILER=False 时，
+        #    Relay 目标群收到的原消息与解析结果均不加遮罩
+        calls.clear()
+        relay_ev = make_tg_update_event(
+            chat_id=777,
+            chat_type="private",
+            user_id=777,
+            message_id=50,
+            text="分享 https://e-hentai.org/g/100/abc/",
+        )
+        await plugin.handle_message(bot, relay_ev)
+        target_calls = [(api, data) for api, data in calls if data.get("chat_id") == -100999]
+        assert target_calls
+        for api, data in target_calls:
+            if api == "send_message":
+                assert data["entities"] is None
+            elif api in ("send_photo", "send_animation", "send_video"):
+                assert data.get("has_spoiler") is None
+                assert data.get("caption_entities") is None
+            elif api == "send_media_group":
+                assert all(not getattr(m, "has_spoiler", None) for m in data["media"])
+    finally:
+        await limiter.aclose()
+
+
+@pytest.mark.asyncio
+async def test_telegram_relay_spoiler_text_links_incoming_preservation_and_isolation(monkeypatch):
+    """验证 MEDIA_PARSER_TELEGRAM_RELAY_SPOILER、隐藏 text_link 保留、入站自带遮罩保留及与普通会话隔离。"""
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    normal_photo = make_png(24, 24, "green")
+    tall_photo = make_png(600, 9600, "blue")
+
+    class RelayMediaStreamClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, method: str, url: str):
+            if "tall_spoiler" in url:
+                payload = tall_photo
+            elif "vid" in url:
+                payload = b"mp4-video-stream"
+            elif "anim" in url:
+                payload = make_gif()
+            else:
+                payload = normal_photo
+
+            class _Resp:
+                status_code = 200
+
+                async def __aenter__(self_inner):
+                    return self_inner
+
+                async def __aexit__(self_inner, *args):
+                    return False
+
+                async def aiter_bytes(self_inner):
+                    yield payload
+
+            return _Resp()
+
+    monkeypatch.setattr(tg_core.httpx, "AsyncClient", RelayMediaStreamClient)
+
+    cfg = MediaParserConfig(
+        media_parser_telegram_spoiler=False,
+        media_parser_telegram_relay_spoiler=True,
+        media_parser_relay_enabled=True,
+        media_parser_relay_source_user_id={777},
+        media_parser_relay_target_group_ids={-100111, -100222},
+        media_parser_relay_target_private_ids={88801},
+        media_parser_modify_hash=True,
+        media_parser_relay_unique_image=True,
+        media_parser_rate_limit_enabled=False,
+    )
+    monkeypatch.setattr(plugin, "get_config", lambda: cfg)
+
+    seen_resource_ids: list[str] = []
+    tw_parser = SimpleNamespace(
+        parse=AsyncMock(
+            side_effect=lambda rid: (
+                seen_resource_ids.append(rid)
+                or MediaInfo(
+                    platform="twitter",
+                    resource_id=rid,
+                    url=f"https://x.com/u/status/{rid}",
+                    title="Relay Tweet",
+                )
+            )
+        ),
+        download_media=AsyncMock(
+            return_value=[
+                MediaFile(filename="1.png", data=make_png(18, 18, "orange"), media_type="image"),
+                MediaFile(filename="2.mp4", data=b"vid-bytes", media_type="video"),
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        plugin.LinkRouter,
+        "match",
+        lambda text: (
+            [("twitter", "12345", tw_parser)]
+            if "https://x.com/u/status/12345)" not in text and "https://x.com/u/status/12345" in text
+            else (
+                # LinkRouter 真实正则若遇到紧贴括号会截断，此处专门断言传入 extract_telegram_text 的是未拼括号的原始消息！
+                [("twitter", "POLLUTED", tw_parser)]
+                if "https://x.com/u/status/12345)" in text
+                else []
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        plugin.CardGenerator, "generate", AsyncMock(return_value=make_png(60, 50, "white"))
+    )
+
+    bot, calls = make_real_tg_bot(monkeypatch)
+
+    # 1. 实时转发含隐藏 text_link 与已显式包含 URL 的 text_link + 图片：
+    #    - 链接提取在加遮罩前对原始消息执行（resource_id == "12345"，绝非 "POLLUTED"）
+    #    - 转发后的 caption 保留隐藏 URL `点此查看 (https://x.com/u/status/12345)`，显式 URL 不重复拼接，且全部为 spoiler entity
+    #    - 多群唯一哈希开启下每个目标群与私聊均收到 has_spoiler=True
+    caption_text = "推荐 点此查看 与 https://example.com/same"
+    link1_offset = len("推荐 ".encode("utf-16-le")) // 2
+    link1_len = len("点此查看".encode("utf-16-le")) // 2
+    link2_offset = len("推荐 点此查看 与 ".encode("utf-16-le")) // 2
+    link2_len = len("https://example.com/same".encode("utf-16-le")) // 2
+
+    rt_ev = make_tg_update_event(
+        chat_id=777,
+        chat_type="private",
+        user_id=777,
+        caption=caption_text,
+        caption_entities=[
+            {
+                "type": "text_link",
+                "offset": link1_offset,
+                "length": link1_len,
+                "url": "https://x.com/u/status/12345",
+            },
+            {
+                "type": "text_link",
+                "offset": link2_offset,
+                "length": link2_len,
+                "url": "https://example.com/same",
+            },
+        ],
+        photo_file_id="src_p1",
+    )
+    await plugin.handle_message(bot, rt_ev)
+
+    assert seen_resource_ids == ["12345"]
+    relayed_photos = [
+        data for api, data in calls if api == "send_photo" and data.get("caption") is not None
+    ]
+    assert [d["chat_id"] for d in relayed_photos] == [-100222, -100111, 88801]
+    for d in relayed_photos:
+        assert d["has_spoiler"] is True
+        assert "点此查看 (https://x.com/u/status/12345)" in d["caption"]
+        assert d["caption"].count("https://example.com/same") == 1
+        assert d["caption_entities"] and all(e.type == "spoiler" for e in d["caption_entities"])
+
+    # 附带解析出的卡片与相册也全部带遮罩
+    relayed_cards = [
+        data for api, data in calls if api == "send_photo" and data.get("caption") is None
+    ]
+    assert len(relayed_cards) == 3 and all(d["has_spoiler"] is True for d in relayed_cards)
+    relayed_albums = [data for api, data in calls if api == "send_media_group"]
+    assert len(relayed_albums) == 3
+    for d in relayed_albums:
+        assert all(m.has_spoiler is True for m in d["media"])
+
+    # 2. `合并转发` ... `end` 录制模式：源用户收到的录制提示与完成提示保持明文，目标会话收到的录制内容带遮罩
+    calls.clear()
+    await plugin.handle_message(
+        bot, make_tg_update_event(chat_id=777, chat_type="private", user_id=777, text="合并转发")
+    )
+    await plugin.handle_message(
+        bot, make_tg_update_event(chat_id=777, chat_type="private", user_id=777, text="合并转发")
+    )
+    await plugin.handle_message(
+        bot,
+        make_tg_update_event(
+            chat_id=777,
+            chat_type="private",
+            user_id=777,
+            text="录制文本",
+        ),
+    )
+    await plugin.handle_message(
+        bot, make_tg_update_event(chat_id=777, chat_type="private", user_id=777, text="end")
+    )
+
+    source_msgs = [
+        data for api, data in calls if api == "send_message" and data["chat_id"] == 777
+    ]
+    assert [d["text"] for d in source_msgs] == [
+        "开始记录合并转发消息，输入end结束",
+        "正在记录合并转发消息，输入end结束",
+        "已合并转发",
+    ]
+    assert all(d["entities"] is None for d in source_msgs)
+
+    target_msgs = [
+        data for api, data in calls if api == "send_message" and data["chat_id"] != 777
+    ]
+    assert len(target_msgs) == 3
+    assert all(
+        d["text"] == "录制文本" and d["entities"] == [MessageEntity(type="spoiler", offset=0, length=4)]
+        for d in target_msgs
+    )
+
+    # 空文本 text_link 直接测试：保留裸 URL 并转为 spoiler
+    empty_link_msg = apply_telegram_spoiler_to_message(
+        TelegramMessage([Entity("text_link", {"text": "", "url": "https://example.org/hidden"}, 0)])
+    )
+    assert len(empty_link_msg) == 1
+    assert empty_link_msg[0].type == "spoiler"
+    assert empty_link_msg[0].data["text"] == "https://example.org/hidden"
+    assert apply_telegram_spoiler_to_units([Entity.text("")])[0].type == "text"
+
+    # 3. 作用域隔离：MEDIA_PARSER_TELEGRAM_RELAY_SPOILER=True 但 MEDIA_PARSER_TELEGRAM_SPOILER=False 时，
+    #    普通群聊解析结果保持无遮罩
+    calls.clear()
+    grp_ev = make_tg_update_event(
+        chat_id=-100333,
+        user_id=10001,
+        text="https://x.com/u/status/12345",
+    )
+    await plugin.handle_message(bot, grp_ev)
+    assert [api for api, _ in calls] == ["send_photo", "send_media_group"]
+    assert calls[0][1].get("has_spoiler") is None
+    assert all(not getattr(m, "has_spoiler", None) for m in calls[1][1]["media"])
+
+    # 4. MEDIA_PARSER_TELEGRAM_RELAY_SPOILER=False 时，入站消息自带的 has_spoiler=True 在改哈希与多群唯一图后仍被完整保留；
+    #    若超限自动降级为 document 则安全剥离 has_spoiler
+    cfg.media_parser_telegram_relay_spoiler = False
+    relay_svc = TelegramRelayService(cfg)
+    calls.clear()
+
+    incoming_spoiler_photo = TelegramMessage([File.photo("normal_spoiler", has_spoiler=True)])
+    incoming_spoiler_tall = TelegramMessage([File.photo("tall_spoiler", has_spoiler=True)])
+    incoming_spoiler_video = TelegramMessage([File.video("vid_spoiler", has_spoiler=True)])
+    incoming_spoiler_anim = TelegramMessage([File.animation("anim_spoiler", has_spoiler=True)])
+
+    for incoming in (
+        incoming_spoiler_photo,
+        incoming_spoiler_tall,
+        incoming_spoiler_video,
+        incoming_spoiler_anim,
+    ):
+        built = await relay_svc.build_relay_message(bot, incoming)
+        await relay_svc.forward_message(bot, built)
+
+    sent_photos = [d for api, d in calls if api == "send_photo"]
+    sent_docs = [d for api, d in calls if api == "send_document"]
+    sent_videos = [d for api, d in calls if api == "send_video"]
+    sent_anims = [d for api, d in calls if api == "send_animation"]
+    assert len(sent_photos) == 3 and all(d["has_spoiler"] is True for d in sent_photos)
+    assert len(sent_docs) == 3 and all(d.get("has_spoiler") is None for d in sent_docs)
+    assert len(sent_videos) == 3 and all(d["has_spoiler"] is True for d in sent_videos)
+    assert len(sent_anims) == 3 and all(d["has_spoiler"] is True for d in sent_anims)
+
 

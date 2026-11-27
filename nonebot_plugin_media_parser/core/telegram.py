@@ -47,6 +47,7 @@ TELEGRAM_MAX_PHOTO_ASPECT_RATIO = 20
 TELEGRAM_ALBUM_MAX_ITEMS = 10
 TELEGRAM_CAPTION_MAX_LENGTH = 1024
 MEDIA_GROUP_AGGREGATE_DELAY = 0.5
+_SPOILER_MEDIA_TYPES = frozenset({"photo", "video", "animation"})
 
 _IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "gif", "bmp"}
 _NON_IMAGE_EXTENSIONS = {
@@ -150,6 +151,75 @@ def clone_telegram_message(message: TelegramMessage) -> TelegramMessage:
     return TelegramMessage(clone_telegram_segment(seg) for seg in message)
 
 
+def apply_telegram_spoiler_to_segment(
+    segment: TelegramMessageSegment,
+) -> TelegramMessageSegment:
+    """
+    对单个 Telegram 消息段应用防剧透遮罩：
+    - Entity（纯文本、标题及各类富文本实体）转换为 Entity.spoiler(...)；
+      若为 text_link 且隐藏 URL 未包含在显示文本中，自动保留为 `text (url)`（空文本则为 `url`）
+    - File 仅在类型为 photo / video / animation（且非 UnCombinFile）时设置 has_spoiler=True；
+      document / voice / audio / sticker / video_note 绝不设置 has_spoiler
+    """
+    cloned = clone_telegram_segment(segment)
+    if isinstance(cloned, Entity):
+        text = str(cloned.data.get("text", ""))
+        if cloned.type == "text_link":
+            raw_url = cloned.data.get("url")
+            url = raw_url.strip() if isinstance(raw_url, str) else ""
+            if url and url not in text:
+                text = f"{text} ({url})" if text else url
+        if not text:
+            return Entity.text("")
+        return Entity.spoiler(text)
+
+    if isinstance(cloned, File):
+        if cloned.type in _SPOILER_MEDIA_TYPES and not isinstance(cloned, UnCombinFile):
+            cloned.data["has_spoiler"] = True
+        else:
+            cloned.data.pop("has_spoiler", None)
+        return cloned
+
+    return cloned
+
+
+def apply_telegram_spoiler_to_message(message: TelegramMessage) -> TelegramMessage:
+    """对整条 TelegramMessage 的媒体与文本/标题应用防剧透遮罩。"""
+    return TelegramMessage(apply_telegram_spoiler_to_segment(seg) for seg in message)
+
+
+def apply_telegram_spoiler_to_unit(unit: TelegramSendUnit) -> TelegramSendUnit:
+    """对单个待发送单元（TelegramMessage 或 TelegramMessageSegment）应用防剧透遮罩。"""
+    if isinstance(unit, TelegramMessage):
+        return apply_telegram_spoiler_to_message(unit)
+    return apply_telegram_spoiler_to_segment(unit)
+
+
+def apply_telegram_spoiler_to_units(
+    units: Sequence[TelegramSendUnit],
+) -> list[TelegramSendUnit]:
+    """批量对 Telegram 待发送单元列表应用防剧透遮罩。"""
+    return [apply_telegram_spoiler_to_unit(unit) for unit in units]
+
+
+def _single_media_send_kwargs(message: TelegramMessage) -> dict[str, bool]:
+    """
+    修复 nonebot-adapter-telegram Bot.send_to 单文件发送时忽略 File.data["has_spoiler"] 的缺陷：
+    仅当消息恰好含 1 个可合并 File 段、类型为 photo/video/animation 且已标记 has_spoiler 时，
+    透传顶层 has_spoiler=True；相册（>1 个文件）或未开启遮罩时返回空字典。
+    """
+    file_segs = [
+        seg for seg in message if isinstance(seg, File) and not isinstance(seg, UnCombinFile)
+    ]
+    if (
+        len(file_segs) == 1
+        and file_segs[0].type in _SPOILER_MEDIA_TYPES
+        and bool(file_segs[0].data.get("has_spoiler"))
+    ):
+        return {"has_spoiler": True}
+    return {}
+
+
 def _detect_image_ext(data: bytes, fallback_filename: str = "") -> str:
     if data.startswith(b"\x89PNG\r\n\x1a\n"):
         return "png"
@@ -215,12 +285,13 @@ def build_telegram_image_segment(
     *,
     index: int = 0,
     fallback_filename: str = "",
+    spoiler: bool = False,
 ) -> TelegramMessageSegment:
     """将图片/卡片字节构建为 File.photo 或超限自动降级的 File.document。"""
     ext = _detect_image_ext(data, fallback_filename)
     payload = (f"media_{index}.{ext}", data)
     if fits_telegram_photo(data):
-        return File.photo(payload)
+        return File.photo(payload, has_spoiler=True if spoiler else None)
     return File.document(payload)
 
 
@@ -228,21 +299,24 @@ async def process_telegram_media_file(
     file: MediaFile,
     config: MediaParserConfig,
     index: int = 1,
+    *,
+    spoiler: bool = False,
 ) -> TelegramMessageSegment | None:
     """将解析得到的 MediaFile 转换为带唯一 ASCII 文件名的 Telegram File 消息段。"""
+    has_spoiler = True if spoiler else None
     if file.media_type == "image":
         data = file.data
         if config.media_parser_modify_hash:
             data = MediaProcessor.modify_hash_for_image(data)
         return build_telegram_image_segment(
-            data, index=index, fallback_filename=file.filename
+            data, index=index, fallback_filename=file.filename, spoiler=spoiler
         )
 
     if file.media_type == "gif":
         data = file.data
         if config.media_parser_modify_hash:
             data = MediaProcessor.modify_hash_for_image(data)
-        return File.animation((f"media_{index}.gif", data))
+        return File.animation((f"media_{index}.gif", data), has_spoiler=has_spoiler)
 
     if file.media_type in ("twitter_gif", "pixiv_ugoira"):
         if config.media_parser_convert_to_gif:
@@ -253,7 +327,7 @@ async def process_telegram_media_file(
                 )
                 if config.media_parser_modify_hash:
                     gif_data = MediaProcessor.modify_hash_for_image(gif_data)
-                return File.animation((f"media_{index}.gif", gif_data))
+                return File.animation((f"media_{index}.gif", gif_data), has_spoiler=has_spoiler)
             except Exception:
                 logger.exception(
                     f"[Telegram] 动图转换失败，回退 MP4 动图: "
@@ -262,13 +336,13 @@ async def process_telegram_media_file(
         mp4_data = file.data
         if config.media_parser_modify_hash:
             mp4_data = MediaProcessor.modify_hash(mp4_data)
-        return File.animation((f"media_{index}.mp4", mp4_data))
+        return File.animation((f"media_{index}.mp4", mp4_data), has_spoiler=has_spoiler)
 
     if file.media_type == "video":
         video_data = file.data
         if config.media_parser_modify_hash:
             video_data = MediaProcessor.modify_hash(video_data)
-        return File.video((f"media_{index}.mp4", video_data))
+        return File.video((f"media_{index}.mp4", video_data), has_spoiler=has_spoiler)
 
     return None
 
@@ -881,7 +955,7 @@ class TelegramImageReader:
 
 async def _deliver_telegram_batches(
     batches: Sequence[TelegramMessage],
-    send_fn: Callable[[TelegramMessage], object],
+    send_fn: Callable[..., object],
     *,
     first_reply: Reply | None = None,
     media_group_cache: TelegramMediaGroupCache | None = None,
@@ -889,6 +963,7 @@ async def _deliver_telegram_batches(
     """
     发送聚合后的 TelegramMessage 批次列表：
     - 首条批次可附加 Reply 引用参数
+    - 单文件 photo/video/animation 若带有 has_spoiler=True，自动透传顶层 has_spoiler=True
     - 相册批次（多文件）在发生明确失败（ActionFailed 等，status == 'failure'）时自动回退为逐条发送
     - 网络超时/未知状态（status == 'unknown'）绝不盲目重发，避免重复刷屏
     """
@@ -909,10 +984,14 @@ async def _deliver_telegram_batches(
         if batch_reply is not None:
             outgoing = TelegramMessage([clone_telegram_segment(batch_reply), *outgoing])
 
+        batch_kwargs = _single_media_send_kwargs(outgoing)
         response_holder: list[object] = []
 
-        async def _send_batch(msg: TelegramMessage = outgoing):
-            resp = await send_fn(msg)
+        async def _send_batch(
+            msg: TelegramMessage = outgoing,
+            kw: dict[str, bool] = batch_kwargs,
+        ):
+            resp = await send_fn(msg, **kw)
             response_holder.append(resp)
             return resp
 
@@ -939,10 +1018,14 @@ async def _deliver_telegram_batches(
             if idx == 0 and entities:
                 single_parts.extend(entities)
             single_msg = TelegramMessage(single_parts)
+            single_kwargs = _single_media_send_kwargs(single_msg)
             single_resp: list[object] = []
 
-            async def _send_single(msg: TelegramMessage = single_msg):
-                resp = await send_fn(msg)
+            async def _send_single(
+                msg: TelegramMessage = single_msg,
+                kw: dict[str, bool] = single_kwargs,
+            ):
+                resp = await send_fn(msg, **kw)
                 single_resp.append(resp)
                 return resp
 
@@ -979,6 +1062,7 @@ async def dispatch_telegram_units(
     resource_id: str = "",
     quote_reply: bool = True,
     report_result: bool = True,
+    spoiler: bool = False,
     media_group_cache: TelegramMediaGroupCache | None = None,
 ) -> DeliveryResult:
     """
@@ -986,7 +1070,8 @@ async def dispatch_telegram_units(
     - 自动附带 Reply.reply(event.message_id, allow_sending_without_reply=True)
     - 通过 bot.send 自动保留 ForumTopicMessageEvent 的 message_thread_id
     """
-    batches = batch_telegram_units(units)
+    effective_units = apply_telegram_spoiler_to_units(units) if spoiler else units
+    batches = batch_telegram_units(effective_units)
     if not batches:
         return DeliveryResult()
 
@@ -997,7 +1082,7 @@ async def dispatch_telegram_units(
     )
     result = await _deliver_telegram_batches(
         batches,
-        lambda msg: bot.send(event, msg),
+        lambda msg, **kw: bot.send(event, msg, **kw),
         first_reply=first_reply,
         media_group_cache=media_group_cache,
     )
@@ -1090,12 +1175,25 @@ class TelegramRelayService:
             if segment.type == "reply":
                 continue
             out.append(await self._rewrite_segment(bot, segment))
+        if self.config.media_parser_telegram_relay_spoiler:
+            return apply_telegram_spoiler_to_message(out)
         return out
 
     async def _rewrite_segment(
         self, bot: TelegramBot, segment: TelegramMessageSegment
     ) -> TelegramMessageSegment:
         cloned = clone_telegram_segment(segment)
+        preserve_spoiler = (
+            isinstance(cloned, File)
+            and not isinstance(cloned, UnCombinFile)
+            and cloned.type in _SPOILER_MEDIA_TYPES
+            and bool(cloned.data.get("has_spoiler"))
+        )
+        if isinstance(cloned, File) and (
+            cloned.type not in _SPOILER_MEDIA_TYPES or isinstance(cloned, UnCombinFile)
+        ):
+            cloned.data.pop("has_spoiler", None)
+
         if not self.config.media_parser_modify_hash:
             return cloned
 
@@ -1136,11 +1234,14 @@ class TelegramRelayService:
             return cloned
 
         idx = self._next_index()
+        has_spoiler = True if preserve_spoiler else None
         if cloned.type == "photo":
             modified = MediaProcessor.modify_hash_for_image(raw_bytes)
             ext = _detect_image_ext(modified, remote_path)
             payload = (f"relay_{idx}.{ext}", modified)
-            return File.photo(payload) if fits_telegram_photo(modified) else File.document(payload)
+            if fits_telegram_photo(modified):
+                return File.photo(payload, has_spoiler=has_spoiler)
+            return File.document(payload)
 
         if cloned.type == "animation":
             if raw_bytes.startswith((b"GIF87a", b"GIF89a")):
@@ -1149,7 +1250,7 @@ class TelegramRelayService:
             else:
                 modified = MediaProcessor.modify_hash(raw_bytes)
                 ext = _safe_ascii_ext(remote_path, "mp4")
-            return File.animation((f"relay_{idx}.{ext}", modified))
+            return File.animation((f"relay_{idx}.{ext}", modified), has_spoiler=has_spoiler)
 
         if cloned.type == "document":
             if _looks_like_image_bytes(raw_bytes):
@@ -1160,7 +1261,12 @@ class TelegramRelayService:
                 ext = _safe_ascii_ext(remote_path, "bin")
             return File.document((f"relay_{idx}.{ext}", modified))
 
-        default_exts = {"video": "mp4", "voice": "ogg", "audio": "mp3"}
+        if cloned.type == "video":
+            modified = MediaProcessor.modify_hash(raw_bytes)
+            ext = _safe_ascii_ext(remote_path, "mp4")
+            return File.video((f"relay_{idx}.{ext}", modified), has_spoiler=has_spoiler)
+
+        default_exts = {"voice": "ogg", "audio": "mp3"}
         modified = MediaProcessor.modify_hash(raw_bytes)
         ext = _safe_ascii_ext(remote_path, default_exts.get(cloned.type, "bin"))
         return File(cloned.type, {"file": (f"relay_{idx}.{ext}", modified)})
@@ -1170,6 +1276,10 @@ class TelegramRelayService:
         out = TelegramMessage()
         for segment in message:
             cloned = clone_telegram_segment(segment)
+            if isinstance(cloned, File) and (
+                cloned.type not in _SPOILER_MEDIA_TYPES or isinstance(cloned, UnCombinFile)
+            ):
+                cloned.data.pop("has_spoiler", None)
             if isinstance(cloned, File) and cloned.type in {"photo", "document"}:
                 file_val = cloned.data.get("file")
                 raw_name = ""
@@ -1207,7 +1317,7 @@ class TelegramRelayService:
         ]
         return await _deliver_telegram_batches(
             prepared,
-            lambda msg: bot.send_to(chat_id, msg),
+            lambda msg, **kw: bot.send_to(chat_id, msg, **kw),
             first_reply=None,
             media_group_cache=self.cache,
         )
@@ -1256,7 +1366,12 @@ class TelegramRelayService:
     ) -> DeliveryReports:
         if not message:
             return {}
-        return await self._broadcast_batches(bot, [message])
+        outgoing = (
+            apply_telegram_spoiler_to_message(message)
+            if self.config.media_parser_telegram_relay_spoiler
+            else message
+        )
+        return await self._broadcast_batches(bot, [outgoing])
 
     async def forward_recording(
         self, bot: TelegramBot, messages: Sequence[TelegramMessage]
@@ -1270,7 +1385,12 @@ class TelegramRelayService:
     async def forward_units(
         self, bot: TelegramBot, units: Sequence[TelegramSendUnit]
     ) -> DeliveryReports:
-        batches = batch_telegram_units(units)
+        effective_units = (
+            apply_telegram_spoiler_to_units(units)
+            if self.config.media_parser_telegram_relay_spoiler
+            else units
+        )
+        batches = batch_telegram_units(effective_units)
         if not batches:
             return {}
         return await self._broadcast_batches(bot, batches)

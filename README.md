@@ -16,6 +16,7 @@
 - 📝 **图片翻译**：链接附带“翻译图片”，或附图、回复图片/相册/合并转发记录触发，按图片编号返回译文
 - 🧩 **推特横向拼图**：链接附带“横向拼图”，卡片完整横排，并额外发送无缝拼接图
 - 📦 **合并转发与相册聚合**：OneBot 支持合并转发防刷屏（含超时保护）；Telegram 自动将多图/视频聚合为原生相册（`sendMediaGroup`），超限图片自动无损转为原文件发送
+- 🫣 **Telegram 防剧透遮罩（Spoiler）**：提供普通会话（`MEDIA_PARSER_TELEGRAM_SPOILER`）与私聊来源转发（`MEDIA_PARSER_TELEGRAM_RELAY_SPOILER`）两项独立开关，可同时为图片、视频、动图以及文本/标题添加原生模糊遮罩
 - 📨 **私聊来源转发**：支持指定来源 QQ 或 Telegram 账号（实时转发与 `合并转发`…`end` 录制模式），转发到指定群聊/私聊，媒体自动改 hash
 - 🚦 **速率限制**：用户级滑动窗口配额（小时/日）+ 单条消息链接数上限 + 群/用户豁免名单 + SQLite 持久化；超额提示模板可定制
 - 🔒 **防屏蔽处理**：自动修改文件哈希，降低屏蔽风险
@@ -138,6 +139,10 @@ TELEGRAM_WEBHOOK_URL=
 - **Telegram 私聊来源转发（Relay）**：在 `MEDIA_PARSER_RELAY_SOURCE_USER_ID` 中填入来源 Telegram 用户的数字 ID 后：
   - **实时转发**：来源私聊发送的普通消息（含文本、图片、视频、动图、语音、音频、文件）会自动转发至目标群组（负数 `chat_id`）与目标私聊（正数 `chat_id`），命中链接或图片翻译时一并附带解析结果。
   - **合并录制模式**：在私聊发送 `合并转发` 进入录制状态，连续发送多条消息后发送 `end`，即可将录制期间的消息与解析结果按序批量投递至所有目标会话（支持 `MEDIA_PARSER_MODIFY_HASH` 与 `MEDIA_PARSER_RELAY_UNIQUE_IMAGE`）。
+- **防剧透模糊遮罩（Spoiler 独立双开关）**：
+  - `MEDIA_PARSER_TELEGRAM_SPOILER`（默认 `false`）：仅作用于普通 Telegram 会话（群聊、超级群、Forum Topic 话题群、非 Relay 私聊）的链接解析与 `翻译图片` 输出。
+  - `MEDIA_PARSER_TELEGRAM_RELAY_SPOILER`（默认 `false`）：仅作用于 Telegram 私聊来源转发向目标群组/私聊投递的内容（实时转发原消息、`合并转发`…`end` 录制消息，以及附带的链接解析与图片翻译结果）；即使关闭此开关，来源消息自身已带的媒体/文本遮罩也会原样保留。
+  - 开启对应开关后，所有 `Photo`（预览卡片、原图、横向拼图）、`Video`、`Animation`（GIF/MP4）及相册分项均附加媒体遮罩（`has_spoiler=true`，超限自动降级的无损 `Document` 文件保持原样发送），独立文本与媒体标题（如画廊标题、功能提示、`翻译图片` 译文及转发消息文本，含自动展开保留的 `text_link` 隐藏链接）均附加 `Spoiler` 文本遮罩；回发给触发者的录制状态、速率限制与异常汇总提示保持明文以便直接阅读。
 
 ### 字体与正文渲染
 
@@ -188,11 +193,13 @@ MEDIA_PARSER_SEND_MEDIA=true
 MEDIA_PARSER_MODIFY_HASH=true
 MEDIA_PARSER_CONVERT_TO_GIF=true
 MEDIA_PARSER_FORWARD_MESSAGE=false
+MEDIA_PARSER_TELEGRAM_SPOILER=false
 MEDIA_PARSER_RELAY_ENABLED=false
 MEDIA_PARSER_RELAY_SOURCE_USER_ID=[]
 MEDIA_PARSER_RELAY_TARGET_GROUP_IDS=[]
 MEDIA_PARSER_RELAY_TARGET_PRIVATE_IDS=[]
 MEDIA_PARSER_RELAY_UNIQUE_IMAGE=false
+MEDIA_PARSER_TELEGRAM_RELAY_SPOILER=false
 
 # 网络设置
 MEDIA_PARSER_TIMEOUT=30
@@ -329,7 +336,7 @@ MEDIA_PARSER_TRANSLATE_IMAGE_MODEL=deepseek-flash
 - **来源账号**：`MEDIA_PARSER_RELAY_SOURCE_USER_ID=[123456789,987654321]`（支持 QQ 号与 Telegram 用户数字 ID）
 - **目标列表**：`MEDIA_PARSER_RELAY_TARGET_GROUP_IDS=[111111,-1001234567890]`（正数为 QQ 群，负数为 Telegram 群）、`MEDIA_PARSER_RELAY_TARGET_PRIVATE_IDS=[333333]`
 - **转发规则**：来源私聊消息若命中可解析链接或图片翻译，则转发原消息并附带解析结果；若未命中则直接转发原消息。支持普通消息实时转发，以及发送 `合并转发` 开始录制、发送 `end` 批量转发的录制模式
-- **媒体处理**：原消息中图片/视频/动图/语音/音频/文件会按配置先改 hash 再转发（开启 `MEDIA_PARSER_RELAY_UNIQUE_IMAGE=true` 时多群图片各自注入不同随机字节）
+- **媒体处理**：原消息中图片/视频/动图/语音/音频/文件会按配置先改 hash 再转发（开启 `MEDIA_PARSER_RELAY_UNIQUE_IMAGE=true` 时多群图片各自注入不同随机字节；Telegram 下开启 `MEDIA_PARSER_TELEGRAM_RELAY_SPOILER=true` 可为转发媒体与文本统一附加防剧透遮罩）
 
 发送失败或部分目标失败时，会向来源会话返回提示。超时或连接中断表示发送结果未知，
 不会自动重试或拆成逐条补发，以免重复发送；明确失败时按配置执行重试。

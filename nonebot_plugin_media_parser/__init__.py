@@ -47,6 +47,7 @@ from .core.telegram import (
     TelegramImageReader,
     TelegramRelayService,
     TelegramSendUnit,
+    apply_telegram_spoiler_to_units,
     build_telegram_image_segment,
     dispatch_telegram_units,
     extract_telegram_text,
@@ -396,8 +397,10 @@ async def build_telegram_image_translation_units(
     group_id: int | None,
     user_nickname: str,
     apply_rate_limit: bool,
+    *,
+    spoiler: bool = False,
 ) -> list[TelegramSendUnit]:
-    """构建 Telegram 图片/回复/相册翻译的待发送文本单元。"""
+    """构建 Telegram 图片/回复/相册翻译的待发送文本单元（限速/未启用提示保持明文，翻译输出可加遮罩）。"""
     session = ImageTranslationSession(config)
     if session.unavailable_reason:
         return [TelegramEntity.text(t) for t in session.unavailable_texts()]
@@ -425,7 +428,8 @@ async def build_telegram_image_translation_units(
         )
     finally:
         await candidates.aclose()
-    return [TelegramEntity.text(t) for t in texts]
+    units: list[TelegramSendUnit] = [TelegramEntity.text(t) for t in texts]
+    return apply_telegram_spoiler_to_units(units) if spoiler else units
 
 
 @dataclass
@@ -576,6 +580,7 @@ async def build_telegram_units_for_match(
     stitch_images: bool = False,
     image_session: ImageTranslationSession | None = None,
     start_index: int = 0,
+    spoiler: bool = False,
 ) -> list[TelegramSendUnit]:
     """为单个匹配链接构建 Telegram 发送单元（卡片优先独立，后续媒体可合并相册）。"""
     payload = await _parse_match_payload(
@@ -598,7 +603,7 @@ async def build_telegram_units_for_match(
     title_consumed = False
 
     if payload.card_image is not None:
-        card_seg = build_telegram_image_segment(payload.card_image, index=idx)
+        card_seg = build_telegram_image_segment(payload.card_image, index=idx, spoiler=spoiler)
         idx += 1
         if payload.title_text and len(payload.title_text) <= TELEGRAM_CAPTION_MAX_LENGTH:
             units.append(TelegramMessage([card_seg, TelegramEntity.text(payload.title_text)]))
@@ -613,7 +618,7 @@ async def build_telegram_units_for_match(
     for file in payload.files_to_send:
         idx += 1
         try:
-            seg = await process_telegram_media_file(file, config, index=idx)
+            seg = await process_telegram_media_file(file, config, index=idx, spoiler=spoiler)
             if seg is not None:
                 units.append(seg)
         except Exception:
@@ -638,8 +643,9 @@ async def build_telegram_units_for_match(
             f"[Telegram] 无可发送消息: platform={platform}, "
             f"resource={_safe_resource_id(platform, resource_id)}"
         )
+        return []
 
-    return units
+    return apply_telegram_spoiler_to_units(units) if spoiler else units
 
 
 async def collect_telegram_parsed_units_from_messages(
@@ -667,6 +673,21 @@ async def collect_telegram_parsed_units_from_messages(
         intent = MessageIntent.from_text(text)
         if intent.translate_images and not LinkRouter.match(text):
             if bot is not None:
+                session = ImageTranslationSession(config)
+                if session.unavailable_reason:
+                    for t in session.unavailable_texts():
+                        parsed_units.append(TelegramEntity.text(t))
+                    continue
+                notice = await _check_image_translation_rate_limit(
+                    config=config,
+                    user_id=user_id,
+                    group_id=group_id,
+                    user_nickname=user_nickname,
+                    apply_rate_limit=apply_rate_limit,
+                )
+                if notice is not None:
+                    all_notices.append(notice)
+                    continue
                 if len(messages) == 1 and source_event is not None:
                     parsed_units.extend(
                         await build_telegram_image_translation_units(
@@ -676,26 +697,10 @@ async def collect_telegram_parsed_units_from_messages(
                             user_id=user_id,
                             group_id=group_id,
                             user_nickname=user_nickname,
-                            apply_rate_limit=apply_rate_limit,
+                            apply_rate_limit=False,
                         )
                     )
                 else:
-                    session = ImageTranslationSession(config)
-                    if session.unavailable_reason:
-                        for t in session.unavailable_texts():
-                            parsed_units.append(TelegramEntity.text(t))
-                        continue
-                    notice = await _check_image_translation_rate_limit(
-                        config=config,
-                        user_id=user_id,
-                        group_id=group_id,
-                        user_nickname=user_nickname,
-                        apply_rate_limit=apply_rate_limit,
-                    )
-                    if notice is not None:
-                        for chunk in chunk_text(notice):
-                            parsed_units.append(TelegramEntity.text(chunk))
-                        continue
                     reader = TelegramImageReader(
                         bot, config, media_group_cache=TELEGRAM_MEDIA_GROUP_CACHE
                     )
@@ -877,6 +882,7 @@ async def _handle_telegram_message(bot: TelegramBot, event: TelegramChatEvent) -
             group_id=group_id,
             user_nickname=user_nickname,
             apply_rate_limit=True,
+            spoiler=config.media_parser_telegram_spoiler,
         )
         await dispatch_telegram_units(
             bot=bot,
@@ -940,6 +946,7 @@ async def _handle_telegram_message(bot: TelegramBot, event: TelegramChatEvent) -
                 stitch_images=intent.stitch_images,
                 image_session=image_session,
                 start_index=media_index,
+                spoiler=config.media_parser_telegram_spoiler,
             )
             media_index += max(1, len(units_to_send) + 1)
             if units_to_send:
@@ -950,6 +957,7 @@ async def _handle_telegram_message(bot: TelegramBot, event: TelegramChatEvent) -
                     platform=platform,
                     resource_id=resource_id,
                     quote_reply=True,
+                    spoiler=config.media_parser_telegram_spoiler,
                     media_group_cache=TELEGRAM_MEDIA_GROUP_CACHE,
                 )
             else:

@@ -14,6 +14,8 @@ def test_code_defaults_match_documented_translation_defaults():
     assert config.media_parser_auto_translate_jm is True
     assert config.media_parser_pixiv_r18_enabled is False
     assert config.media_parser_pixiv_r18g_enabled is False
+    assert config.media_parser_telegram_spoiler is False
+    assert config.media_parser_telegram_relay_spoiler is False
 
 
 def test_platform_permissions_preserve_existing_defaults():
