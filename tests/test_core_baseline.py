@@ -1,3 +1,6 @@
+import re
+from pathlib import Path
+
 import pytest
 
 from nonebot_plugin_media_parser.config import MediaParserConfig
@@ -16,6 +19,10 @@ def test_code_defaults_match_documented_translation_defaults():
     assert config.media_parser_pixiv_r18g_enabled is False
     assert config.media_parser_telegram_spoiler is False
     assert config.media_parser_telegram_relay_spoiler is False
+
+    pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    pyproject_text = pyproject_path.read_text(encoding="utf-8")
+    assert re.search(r'^version\s*=\s*"1\.0\.0"$', pyproject_text, re.MULTILINE)
 
 
 def test_platform_permissions_preserve_existing_defaults():

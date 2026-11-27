@@ -1,6 +1,6 @@
 [project]
 name = "nonebot-plugin-media-parser"
-version = "0.1.0"
+version = "1.0.0"
 description = "Nonebot2 媒体解析插件 - 支持 Twitter/Pixiv/E-hentai/NGA/JM/Magnet 链接解析"
 authors = [
     {name = "Wen_He"}
