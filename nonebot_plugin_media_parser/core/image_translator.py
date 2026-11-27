@@ -6,6 +6,7 @@ import hashlib
 import weakref
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
+from typing import Any
 
 import httpx
 from nonebot import logger
@@ -18,9 +19,14 @@ from .image_source import ImageCandidate, ImageReader
 from .translator import Translator
 
 
+def chunk_text(text: str, size: int = 2000) -> list[str]:
+    """按固定长度切分纯文本，供各适配器构造文本消息。"""
+    return [text[index : index + size] for index in range(0, len(text), size)]
+
+
 def text_segments(text: str) -> list[MessageSegment]:
     """把模型输出当作纯文本，避免 CQ 码被解释为消息段。"""
-    return [MessageSegment.text(text[index : index + 2000]) for index in range(0, len(text), 2000)]
+    return [MessageSegment.text(chunk) for chunk in chunk_text(text, 2000)]
 
 
 @dataclass(frozen=True)
@@ -57,12 +63,15 @@ class ImageTranslationSession:
             return "图片翻译未配置 API 密钥。"
         return ""
 
-    def unavailable_messages(self) -> list[MessageSegment]:
+    def unavailable_texts(self, *, chunk_size: int = 2000) -> list[str]:
         reason = self.unavailable_reason
         if not reason or self._unavailable_reported:
             return []
         self._unavailable_reported = True
-        return text_segments(reason)
+        return chunk_text(reason, chunk_size)
+
+    def unavailable_messages(self) -> list[MessageSegment]:
+        return [MessageSegment.text(chunk) for chunk in self.unavailable_texts()]
 
     @classmethod
     def _semaphore(cls) -> asyncio.Semaphore:
@@ -156,13 +165,16 @@ class ImageTranslationSession:
             )
             return ImageTranslationResult(index, "failed", f"翻译失败：{self._failure(exc)}")
 
-    async def translate_candidates(
+    async def translate_candidates_as_texts(
         self,
         candidates: AsyncIterator[ImageCandidate],
-        reader: ImageReader | None = None,
-    ) -> list[MessageSegment]:
+        reader: Any | None = None,
+        *,
+        empty_notice: str = "未找到可翻译的图片，请附图或回复图片、聊天记录。",
+        chunk_size: int = 2000,
+    ) -> list[str]:
         if self.unavailable_reason:
-            return self.unavailable_messages()
+            return self.unavailable_texts(chunk_size=chunk_size)
         pending: list[tuple[int, PreparedImage | None, str]] = []
         notices: list[str] = []
         saw_image = False
@@ -208,18 +220,28 @@ class ImageTranslationSession:
             return await self._translate(index, image)
 
         results = await asyncio.gather(*(run(*item) for item in pending))
-        messages: list[MessageSegment] = []
+        texts: list[str] = []
         for result in results:
-            messages.extend(text_segments(f"图片 {result.index}\n{result.text}"))
+            texts.extend(chunk_text(f"图片 {result.index}\n{result.text}", chunk_size))
         if reader is not None:
             notices.extend(reader.notices)
         if not saw_image and not notices:
-            notices.append("未找到可翻译的图片，请附图或回复图片、聊天记录。")
+            notices.append(empty_notice)
         for notice in dict.fromkeys(notices):
-            messages.extend(text_segments(notice))
-        return messages
+            texts.extend(chunk_text(notice, chunk_size))
+        return texts
 
-    async def translate_files(self, files: list[MediaFile]) -> list[MessageSegment]:
+    async def translate_candidates(
+        self,
+        candidates: AsyncIterator[ImageCandidate],
+        reader: ImageReader | None = None,
+    ) -> list[MessageSegment]:
+        texts = await self.translate_candidates_as_texts(candidates, reader)
+        return [MessageSegment.text(text) for text in texts]
+
+    async def translate_files_as_texts(
+        self, files: list[MediaFile], *, chunk_size: int = 2000
+    ) -> list[str]:
         async def candidates():
             for file in files:
                 if file.media_type in {"image", "gif"}:
@@ -227,9 +249,13 @@ class ImageTranslationSession:
 
         source = candidates()
         try:
-            return await self.translate_candidates(source)
+            return await self.translate_candidates_as_texts(source, chunk_size=chunk_size)
         finally:
             await source.aclose()
+
+    async def translate_files(self, files: list[MediaFile]) -> list[MessageSegment]:
+        texts = await self.translate_files_as_texts(files)
+        return [MessageSegment.text(text) for text in texts]
 
     async def translate_message(
         self, bot: Bot, message: Message, reply_message: Message | None = None

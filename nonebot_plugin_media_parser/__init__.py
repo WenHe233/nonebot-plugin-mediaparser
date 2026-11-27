@@ -7,6 +7,7 @@ Nonebot 媒体解析插件
 import asyncio
 import base64
 import re
+from dataclasses import dataclass, field
 
 import httpx
 from nonebot import get_driver, logger, on_message
@@ -17,18 +18,45 @@ from nonebot.adapters.onebot.v11 import (
     MessageSegment,
     PrivateMessageEvent,
 )
+from nonebot.adapters.telegram import Bot as TelegramBot
+from nonebot.adapters.telegram import Message as TelegramMessage
+from nonebot.adapters.telegram.event import (
+    GroupMessageEvent as TelegramGroupMessageEvent,
+)
+from nonebot.adapters.telegram.event import (
+    PrivateMessageEvent as TelegramPrivateMessageEvent,
+)
+from nonebot.adapters.telegram.message import Entity as TelegramEntity
 from nonebot.plugin import PluginMetadata
 
+from . import core
 from .config import MediaParserConfig, get_config
 from .core.card_generator import CardGenerator
 from .core.delivery import DeliveryReports, DeliveryResult, deliver, merge_reports
-from .core.image_translator import ImageTranslationSession, text_segments
+from .core.image_translator import ImageTranslationSession, chunk_text, text_segments
 from .core.link_router import LinkRouter
 from .core.media_processor import MediaProcessor
 from .core.message_intent import MessageIntent
 from .core.permission import PermissionChecker
 from .core.rate_limit import format_template, get_limiter, humanize_seconds
 from .core.relay import RelayService
+from .core.telegram import (
+    TELEGRAM_CAPTION_MAX_LENGTH,
+    TELEGRAM_MEDIA_GROUP_CACHE,
+    TelegramChatEvent,
+    TelegramImageReader,
+    TelegramRelayService,
+    TelegramSendUnit,
+    build_telegram_image_segment,
+    dispatch_telegram_units,
+    extract_telegram_text,
+    is_telegram_event,
+    process_telegram_media_file,
+    report_telegram_delivery,
+    telegram_group_id,
+    telegram_nickname,
+    telegram_user_id,
+)
 from .core.translator import Translator
 from .models.media import MediaFile
 from .parsers.base import ContentRatingDisabledError
@@ -39,9 +67,9 @@ __plugin_meta__ = PluginMetadata(
     description="自动解析 Twitter/Pixiv/E-hentai/NGA/JM/Magnet 链接，生成预览卡片并发送媒体文件",
     usage="直接发送支持的链接即可自动解析",
     type="application",
-    homepage="https://github.com/your-name/nonebot-plugin-media-parser",
+    homepage="https://github.com/WenHe233/nonebot-plugin-mediaparser",
     config=MediaParserConfig,
-    supported_adapters={"~onebot.v11"},
+    supported_adapters={"~onebot.v11", "~telegram"},
 )
 
 
@@ -197,7 +225,7 @@ def _format_failure_notice(failures: list[tuple[str, str]]) -> str:
 
 async def process_media_file(file: MediaFile, config: MediaParserConfig) -> MessageSegment | None:
     """
-    处理单个媒体文件，返回 MessageSegment
+    处理单个媒体文件，返回 OneBot MessageSegment
 
     参数:
         file: 媒体文件
@@ -206,7 +234,6 @@ async def process_media_file(file: MediaFile, config: MediaParserConfig) -> Mess
     返回:
         MessageSegment 或 None
     """
-    # 根据类型处理
     if file.media_type == "image":
         data = file.data
         if config.media_parser_modify_hash:
@@ -218,7 +245,6 @@ async def process_media_file(file: MediaFile, config: MediaParserConfig) -> Mess
             data = MediaProcessor.modify_hash_for_image(data)
         return MessageSegment.image(data)
     elif file.media_type in ("twitter_gif", "pixiv_ugoira"):
-        # Twitter GIF 或 Pixiv 动图（都是 MP4 格式）
         if config.media_parser_convert_to_gif:
             try:
                 from .utils.video import mp4_to_gif
@@ -235,7 +261,6 @@ async def process_media_file(file: MediaFile, config: MediaParserConfig) -> Mess
                     f"[MediaParser] 动图转换失败，回退视频: "
                     f"media_type={file.media_type}, filename={file.filename}"
                 )
-        # 转换失败或不转换，发送视频
         video_data = file.data
         if config.media_parser_modify_hash:
             video_data = MediaProcessor.modify_hash(video_data)
@@ -259,20 +284,10 @@ async def send_as_forward(
     timeout: int = 120,
     retry_times: int = 0,
 ) -> DeliveryResult:
-    """
-    将多条消息合并转发发送
-
-    参数:
-        bot: Bot 对象
-        event: 群消息事件
-        messages: 消息列表
-        nickname: 显示的昵称
-        timeout: 超时时间（秒），大文件需要更长时间
-    """
+    """将多条消息合并转发发送（OneBot V11）"""
     if not messages:
         return DeliveryResult()
 
-    # 构建转发消息节点
     forward_nodes = []
     bot_id = int(bot.self_id)
 
@@ -307,8 +322,44 @@ async def report_delivery(
     if not notices and confirm_success:
         notices.append("已合并转发" if reports else "没有可转发的消息。")
     for notice in notices:
-        # 提示本身只尝试发送一次，失败时保留日志，避免递归报告。
         await deliver(lambda notice=notice: bot.send(event, MessageSegment.text(notice)))
+
+
+async def _check_image_translation_rate_limit(
+    config: MediaParserConfig,
+    user_id: int,
+    group_id: int | None,
+    user_nickname: str,
+    apply_rate_limit: bool,
+) -> str | None:
+    """检查图片翻译触发配额；若被限速则返回格式化提示文本，放行返回 None。"""
+    if not apply_rate_limit or not config.media_parser_rate_limit_enabled:
+        return None
+    limiter = get_limiter(config)
+    if limiter.is_exempt(user_id, group_id):
+        return None
+    result = await limiter.check_and_count(user_id, 1)
+    if result.allowed:
+        return None
+    hourly = result.hit == "hourly"
+    template = (
+        config.media_parser_rate_limit_hourly_msg
+        if hourly
+        else config.media_parser_rate_limit_daily_msg
+    )
+    return format_template(
+        template,
+        user=user_nickname,
+        user_id=user_id,
+        limit=(
+            config.media_parser_rate_limit_hourly
+            if hourly
+            else config.media_parser_rate_limit_daily
+        ),
+        used=result.used_hourly if hourly else result.used_daily,
+        reset_in=humanize_seconds(result.reset_in_seconds),
+        dropped=1,
+    )
 
 
 async def build_image_translation_messages(
@@ -324,34 +375,623 @@ async def build_image_translation_messages(
     session = ImageTranslationSession(config)
     if session.unavailable_reason:
         return session.unavailable_messages()
-    if apply_rate_limit and config.media_parser_rate_limit_enabled:
-        limiter = get_limiter(config)
-        if not limiter.is_exempt(user_id, group_id):
-            result = await limiter.check_and_count(user_id, 1)
-            if not result.allowed:
-                hourly = result.hit == "hourly"
-                template = (
-                    config.media_parser_rate_limit_hourly_msg
-                    if hourly else config.media_parser_rate_limit_daily_msg
-                )
-                notice = format_template(
-                    template,
-                    user=user_nickname,
-                    user_id=user_id,
-                    limit=(config.media_parser_rate_limit_hourly if hourly
-                           else config.media_parser_rate_limit_daily),
-                    used=result.used_hourly if hourly else result.used_daily,
-                    reset_in=humanize_seconds(result.reset_in_seconds),
-                    dropped=1,
-                )
-                # 限速模板原本支持 CQ @，沿用该行为。
-                return list(Message(notice))
+    notice = await _check_image_translation_rate_limit(
+        config=config,
+        user_id=user_id,
+        group_id=group_id,
+        user_nickname=user_nickname,
+        apply_rate_limit=apply_rate_limit,
+    )
+    if notice is not None:
+        # 限速模板原本支持 CQ @，沿用该行为。
+        return list(Message(notice))
     return await session.translate_message(bot, message, reply_message)
 
 
+async def build_telegram_image_translation_units(
+    bot: TelegramBot,
+    event: TelegramChatEvent,
+    config: MediaParserConfig,
+    user_id: int,
+    group_id: int | None,
+    user_nickname: str,
+    apply_rate_limit: bool,
+) -> list[TelegramSendUnit]:
+    """构建 Telegram 图片/回复/相册翻译的待发送文本单元。"""
+    session = ImageTranslationSession(config)
+    if session.unavailable_reason:
+        return [TelegramEntity.text(t) for t in session.unavailable_texts()]
+
+    notice = await _check_image_translation_rate_limit(
+        config=config,
+        user_id=user_id,
+        group_id=group_id,
+        user_nickname=user_nickname,
+        apply_rate_limit=apply_rate_limit,
+    )
+    if notice is not None:
+        return [TelegramEntity.text(chunk) for chunk in chunk_text(notice)]
+
+    if event.media_group_id and core.telegram.MEDIA_GROUP_AGGREGATE_DELAY > 0:
+        await asyncio.sleep(core.telegram.MEDIA_GROUP_AGGREGATE_DELAY)
+
+    reader = TelegramImageReader(bot, config, media_group_cache=TELEGRAM_MEDIA_GROUP_CACHE)
+    candidates = reader.candidates(event)
+    try:
+        texts = await session.translate_candidates_as_texts(
+            candidates,
+            reader,
+            empty_notice="未找到可翻译的图片，请附图或回复图片、相册。",
+        )
+    finally:
+        await candidates.aclose()
+    return [TelegramEntity.text(t) for t in texts]
+
+
+@dataclass
+class _ParsedMatchPayload:
+    card_image: bytes | None = None
+    title_text: str | None = None
+    files_to_send: list[MediaFile] = field(default_factory=list)
+    media_files_for_translation: list[MediaFile] = field(default_factory=list)
+    feature_notices: list[str] = field(default_factory=list)
+    image_session: ImageTranslationSession | None = None
+    need_image_translation: bool = False
+
+
+async def _parse_match_payload(
+    platform: str,
+    resource_id: str,
+    parser,
+    config: MediaParserConfig,
+    permission_checker: PermissionChecker,
+    card_generator: CardGenerator,
+    need_translate: bool,
+    *,
+    need_image_translation: bool = False,
+    stitch_images: bool = False,
+    image_session: ImageTranslationSession | None = None,
+) -> _ParsedMatchPayload | None:
+    if not permission_checker.check_platform(platform):
+        logger.debug(
+            f"[MediaParser] 平台未启用，跳过: platform={platform}, "
+            f"resource={_safe_resource_id(platform, resource_id)}"
+        )
+        return None
+
+    media_info = await parser.parse(resource_id)
+
+    should_translate = False
+    if (
+        need_translate
+        and config.media_parser_translate_enabled
+        and config.media_parser_translate_api_key
+        and permission_checker.check_translate_platform(platform)
+    ):
+        should_translate = True
+    elif (
+        config.media_parser_auto_translate_enabled
+        and config.media_parser_translate_api_key
+        and permission_checker.check_auto_translate_platform(platform)
+        and Translator.should_auto_translate(
+            media_info, config.media_parser_auto_translate_min_chars
+        )
+    ):
+        should_translate = True
+        logger.debug(f"[MediaParser] 自动翻译触发 ({platform})")
+
+    if should_translate:
+        try:
+            translator = Translator(config)
+            media_info = await translator.translate_media_info(media_info)
+        except Exception:
+            logger.exception(
+                f"[MediaParser] 翻译失败: platform={platform}, "
+                f"resource={_safe_resource_id(platform, resource_id)}, stage=translate"
+            )
+
+    feature_notices: list[str] = []
+    if need_image_translation and image_session is None:
+        image_session = ImageTranslationSession(config)
+    translate_images = bool(
+        need_image_translation and image_session and not image_session.unavailable_reason
+    )
+    stitch_twitter = stitch_images and platform == "twitter"
+    media_files: list[MediaFile] = []
+    if config.media_parser_send_media or translate_images or stitch_twitter:
+        try:
+            media_files = await parser.download_media(media_info)
+        except Exception:
+            logger.exception(
+                f"[MediaParser] 媒体下载失败: platform={platform}, "
+                f"resource={_safe_resource_id(platform, resource_id)}, stage=media"
+            )
+
+    stitched_image: bytes | None = None
+    if stitch_twitter:
+        expected = media_info.media_urls
+        if len(expected) < 2 or any(media.get("type") != "image" for media in expected):
+            feature_notices.append("横向拼图需要本条推文包含至少两张静态图片，且没有视频或动图。")
+        elif len(media_files) != len(expected):
+            feature_notices.append("部分原图下载失败，本次未生成横向拼图。")
+        else:
+            try:
+                stitched_image = await asyncio.to_thread(
+                    compose_horizontal, [file.data for file in media_files]
+                )
+            except Exception as exc:
+                logger.warning(f"[MediaParser] 拼图失败: error={type(exc).__name__}")
+                feature_notices.append("横向拼图失败，已保留正常解析结果。")
+
+    card_image: bytes | None = None
+    if config.media_parser_send_card:
+        try:
+            card_options = {"twitter_stitched_image": stitched_image} if stitched_image else {}
+            card_image = await card_generator.generate(
+                media_info, preview_image_url=media_info.thumbnail, **card_options
+            )
+        except Exception:
+            logger.exception(
+                f"[MediaParser] 卡片生成失败: platform={platform}, "
+                f"resource={_safe_resource_id(platform, resource_id)}, stage=card"
+            )
+
+    title_text: str | None = None
+    if platform in ("ehentai", "jm") and media_info.title:
+        title_text = media_info.title_jpn or media_info.title
+
+    files_to_send: list[MediaFile] = []
+    if config.media_parser_send_media:
+        files_to_send = list(media_files)
+        if stitched_image:
+            files_to_send.append(
+                MediaFile(
+                    filename=f"{resource_id}_horizontal.png",
+                    data=stitched_image,
+                    media_type="image",
+                )
+            )
+
+    return _ParsedMatchPayload(
+        card_image=card_image,
+        title_text=title_text,
+        files_to_send=files_to_send,
+        media_files_for_translation=media_files,
+        feature_notices=feature_notices,
+        image_session=image_session,
+        need_image_translation=need_image_translation,
+    )
+
+
+async def build_telegram_units_for_match(
+    platform: str,
+    resource_id: str,
+    parser,
+    config: MediaParserConfig,
+    permission_checker: PermissionChecker,
+    card_generator: CardGenerator,
+    need_translate: bool,
+    *,
+    need_image_translation: bool = False,
+    stitch_images: bool = False,
+    image_session: ImageTranslationSession | None = None,
+    start_index: int = 0,
+) -> list[TelegramSendUnit]:
+    """为单个匹配链接构建 Telegram 发送单元（卡片优先独立，后续媒体可合并相册）。"""
+    payload = await _parse_match_payload(
+        platform=platform,
+        resource_id=resource_id,
+        parser=parser,
+        config=config,
+        permission_checker=permission_checker,
+        card_generator=card_generator,
+        need_translate=need_translate,
+        need_image_translation=need_image_translation,
+        stitch_images=stitch_images,
+        image_session=image_session,
+    )
+    if payload is None:
+        return []
+
+    units: list[TelegramSendUnit] = []
+    idx = start_index
+    title_consumed = False
+
+    if payload.card_image is not None:
+        card_seg = build_telegram_image_segment(payload.card_image, index=idx)
+        idx += 1
+        if payload.title_text and len(payload.title_text) <= TELEGRAM_CAPTION_MAX_LENGTH:
+            units.append(TelegramMessage([card_seg, TelegramEntity.text(payload.title_text)]))
+            title_consumed = True
+        else:
+            units.append(TelegramMessage([card_seg]))
+
+    if payload.title_text and not title_consumed:
+        for chunk in chunk_text(payload.title_text):
+            units.append(TelegramEntity.text(chunk))
+
+    for file in payload.files_to_send:
+        idx += 1
+        try:
+            seg = await process_telegram_media_file(file, config, index=idx)
+            if seg is not None:
+                units.append(seg)
+        except Exception:
+            logger.exception(
+                f"[Telegram] 媒体处理失败: platform={platform}, "
+                f"resource={_safe_resource_id(platform, resource_id)}, stage=media"
+            )
+
+    for notice in payload.feature_notices:
+        for chunk in chunk_text(notice):
+            units.append(TelegramEntity.text(chunk))
+
+    if payload.need_image_translation and payload.image_session is not None:
+        texts = await payload.image_session.translate_files_as_texts(
+            payload.media_files_for_translation
+        )
+        for text in texts:
+            units.append(TelegramEntity.text(text))
+
+    if not units:
+        logger.warning(
+            f"[Telegram] 无可发送消息: platform={platform}, "
+            f"resource={_safe_resource_id(platform, resource_id)}"
+        )
+
+    return units
+
+
+async def collect_telegram_parsed_units_from_messages(
+    messages: list[TelegramMessage],
+    config: MediaParserConfig,
+    permission_checker: PermissionChecker,
+    card_generator: CardGenerator,
+    user_id: int,
+    group_id: int | None,
+    user_nickname: str,
+    apply_rate_limit: bool,
+    bot: TelegramBot | None = None,
+    source_event: TelegramChatEvent | None = None,
+) -> tuple[list[TelegramSendUnit], list[str]]:
+    """从一组 TelegramMessage 中收集链接解析或图片翻译结果（供 Telegram Relay 使用）。"""
+    parsed_units: list[TelegramSendUnit] = []
+    all_notices: list[str] = []
+    failures: list[tuple[str, str]] = []
+    media_index = 0
+
+    for msg_idx, message in enumerate(messages):
+        text = extract_telegram_text(message)
+        if not text.strip():
+            continue
+        intent = MessageIntent.from_text(text)
+        if intent.translate_images and not LinkRouter.match(text):
+            if bot is not None:
+                if len(messages) == 1 and source_event is not None:
+                    parsed_units.extend(
+                        await build_telegram_image_translation_units(
+                            bot=bot,
+                            event=source_event,
+                            config=config,
+                            user_id=user_id,
+                            group_id=group_id,
+                            user_nickname=user_nickname,
+                            apply_rate_limit=apply_rate_limit,
+                        )
+                    )
+                else:
+                    session = ImageTranslationSession(config)
+                    if session.unavailable_reason:
+                        for t in session.unavailable_texts():
+                            parsed_units.append(TelegramEntity.text(t))
+                        continue
+                    notice = await _check_image_translation_rate_limit(
+                        config=config,
+                        user_id=user_id,
+                        group_id=group_id,
+                        user_nickname=user_nickname,
+                        apply_rate_limit=apply_rate_limit,
+                    )
+                    if notice is not None:
+                        for chunk in chunk_text(notice):
+                            parsed_units.append(TelegramEntity.text(chunk))
+                        continue
+                    reader = TelegramImageReader(
+                        bot, config, media_group_cache=TELEGRAM_MEDIA_GROUP_CACHE
+                    )
+
+                    async def _msg_candidates(msg: TelegramMessage = message):
+                        for seg in reader._extract_image_segments(msg):
+                            yield core.image_source.ImageCandidate(segment=seg)
+
+                    cand_iter = _msg_candidates()
+                    try:
+                        texts = await session.translate_candidates_as_texts(
+                            cand_iter,
+                            reader,
+                            empty_notice="未找到可翻译的图片，请附图或回复图片、相册。",
+                        )
+                    finally:
+                        await cand_iter.aclose()
+                    for t in texts:
+                        parsed_units.append(TelegramEntity.text(t))
+            continue
+
+        matches, notices = await filter_and_count_matches(
+            text=text,
+            user_id=user_id,
+            group_id=group_id,
+            user_nickname=user_nickname,
+            config=config,
+            apply_rate_limit=apply_rate_limit,
+        )
+        all_notices.extend(notices)
+        if not matches:
+            continue
+        image_session = ImageTranslationSession(config) if intent.translate_images else None
+        for platform, resource_id, parser in matches:
+            if not permission_checker.check_platform(platform):
+                continue
+            try:
+                result = await build_telegram_units_for_match(
+                    platform=platform,
+                    resource_id=resource_id,
+                    parser=parser,
+                    config=config,
+                    permission_checker=permission_checker,
+                    card_generator=card_generator,
+                    need_translate=intent.translate_text,
+                    need_image_translation=intent.translate_images,
+                    stitch_images=intent.stitch_images,
+                    image_session=image_session,
+                    start_index=media_index,
+                )
+                media_index += max(1, len(result) + 1)
+                parsed_units.extend(result)
+                if not result:
+                    failures.append((platform, _failure_reason(None)))
+            except Exception as exc:
+                failures.append((platform, _failure_reason(exc)))
+                logger.exception(
+                    f"[TelegramRelay] 解析失败: platform={platform}, "
+                    f"resource={_safe_resource_id(platform, resource_id)}, "
+                    f"message_index={msg_idx}, stage=parse"
+                )
+
+    if failures:
+        all_notices.append(_format_failure_notice(failures))
+    return parsed_units, all_notices
+
+
+async def _handle_telegram_message(bot: TelegramBot, event: TelegramChatEvent) -> None:
+    sender_id = telegram_user_id(event)
+    if str(sender_id) == str(getattr(bot, "self_id", "")):
+        return
+
+    config = get_config()
+    permission_checker = PermissionChecker(config)
+
+    if isinstance(event, TelegramGroupMessageEvent) and not permission_checker.check_group(event):
+        logger.debug(
+            f"[Telegram] 群权限拒绝: chat_id={event.chat.id}, "
+            f"mode={config.media_parser_group_mode}, list={sorted(config.media_parser_group_list)}"
+        )
+        return
+
+    # 必须在空文本提前返回之前缓存相册媒体段，以捕获无标题的同相册兄弟图片！
+    TELEGRAM_MEDIA_GROUP_CACHE.record_event(event)
+
+    card_generator = CardGenerator()
+    relay_service = TelegramRelayService(config, media_group_cache=TELEGRAM_MEDIA_GROUP_CACHE)
+    user_nickname = telegram_nickname(event)
+
+    if isinstance(event, TelegramPrivateMessageEvent) and relay_service.should_relay(event):
+        if not relay_service.has_targets():
+            logger.warning("[TelegramRelay] 已启用但未配置目标群（负整数 chat_id）或私聊")
+            return
+
+        relay_text = extract_telegram_text(event.message).strip()
+        if relay_text == "合并转发":
+            if relay_service.start_recording(sender_id):
+                await bot.send(event, TelegramMessage([TelegramEntity.text("开始记录合并转发消息，输入end结束")]))
+            else:
+                await bot.send(event, TelegramMessage([TelegramEntity.text("正在记录合并转发消息，输入end结束")]))
+            return
+
+        apply_rl_for_relay = not config.media_parser_rate_limit_relay_exempt
+        if relay_service.is_recording(sender_id):
+            if relay_text.lower() == "end":
+                recorded_messages = relay_service.finish_recording(sender_id)
+                reports: DeliveryReports = {}
+                if recorded_messages:
+                    merge_reports(
+                        reports,
+                        await relay_service.forward_recording(bot, recorded_messages),
+                    )
+                    parsed_units, notices = await collect_telegram_parsed_units_from_messages(
+                        messages=recorded_messages,
+                        config=config,
+                        permission_checker=permission_checker,
+                        card_generator=card_generator,
+                        user_id=sender_id,
+                        group_id=None,
+                        user_nickname=user_nickname,
+                        apply_rate_limit=apply_rl_for_relay,
+                        bot=bot,
+                    )
+                    if parsed_units:
+                        merge_reports(reports, await relay_service.forward_units(bot, parsed_units))
+                    for notice in notices:
+                        try:
+                            await bot.send(event, TelegramMessage([TelegramEntity.text(notice)]))
+                        except Exception as exc:
+                            logger.warning(
+                                f"[TelegramRelay] 发送源会话提示失败: error={type(exc).__name__}"
+                            )
+                await report_telegram_delivery(bot, event, reports, confirm_success=True)
+                return
+
+            relay_service.append_recording_message(sender_id, event.message)
+            return
+
+        relay_message = await relay_service.build_relay_message(bot, event.message)
+        reports = await relay_service.forward_message(bot, relay_message)
+        parsed_units, notices = await collect_telegram_parsed_units_from_messages(
+            messages=[event.message],
+            config=config,
+            permission_checker=permission_checker,
+            card_generator=card_generator,
+            user_id=sender_id,
+            group_id=None,
+            user_nickname=user_nickname,
+            apply_rate_limit=apply_rl_for_relay,
+            bot=bot,
+            source_event=event,
+        )
+        if parsed_units:
+            merge_reports(reports, await relay_service.forward_units(bot, parsed_units))
+        for notice in notices:
+            try:
+                await bot.send(event, TelegramMessage([TelegramEntity.text(notice)]))
+            except Exception as exc:
+                logger.warning(
+                    f"[TelegramRelay] 发送源会话提示失败: error={type(exc).__name__}"
+                )
+        await report_telegram_delivery(bot, event, reports)
+        return
+
+    text = extract_telegram_text(event.message)
+    if not text.strip():
+        logger.debug("[Telegram] 消息文本为空，跳过处理")
+        return
+
+    intent = MessageIntent.from_text(text)
+    group_id = telegram_group_id(event)
+
+    if intent.translate_images and not LinkRouter.match(text):
+        units = await build_telegram_image_translation_units(
+            bot=bot,
+            event=event,
+            config=config,
+            user_id=sender_id,
+            group_id=group_id,
+            user_nickname=user_nickname,
+            apply_rate_limit=True,
+        )
+        await dispatch_telegram_units(
+            bot=bot,
+            event=event,
+            units=units,
+            platform="image",
+            resource_id=str(event.message_id),
+            quote_reply=True,
+            media_group_cache=TELEGRAM_MEDIA_GROUP_CACHE,
+        )
+        return
+
+    matches, notices = await filter_and_count_matches(
+        text=text,
+        user_id=sender_id,
+        group_id=group_id,
+        user_nickname=user_nickname,
+        config=config,
+        apply_rate_limit=True,
+    )
+
+    for notice in notices:
+        try:
+            await dispatch_telegram_units(
+                bot=bot,
+                event=event,
+                units=[TelegramEntity.text(notice)],
+                platform="notice",
+                resource_id=str(event.message_id),
+                quote_reply=True,
+                report_result=False,
+                media_group_cache=TELEGRAM_MEDIA_GROUP_CACHE,
+            )
+        except Exception as exc:
+            logger.warning(f"[Telegram] 发送限速提示失败: error={type(exc).__name__}")
+
+    if not matches:
+        logger.debug(f"[Telegram] 无可处理链接（未匹配/已用尽配额）: text_length={len(text)}")
+        return
+
+    image_session = ImageTranslationSession(config) if intent.translate_images else None
+    failures: list[tuple[str, str]] = []
+    media_index = 0
+    for platform, resource_id, parser in matches:
+        if not permission_checker.check_platform(platform):
+            logger.debug(
+                f"[Telegram] 平台未启用，跳过: platform={platform}, "
+                f"resource={_safe_resource_id(platform, resource_id)}"
+            )
+            continue
+        try:
+            units_to_send = await build_telegram_units_for_match(
+                platform=platform,
+                resource_id=resource_id,
+                parser=parser,
+                config=config,
+                permission_checker=permission_checker,
+                card_generator=card_generator,
+                need_translate=intent.translate_text,
+                need_image_translation=intent.translate_images,
+                stitch_images=intent.stitch_images,
+                image_session=image_session,
+                start_index=media_index,
+            )
+            media_index += max(1, len(units_to_send) + 1)
+            if units_to_send:
+                await dispatch_telegram_units(
+                    bot=bot,
+                    event=event,
+                    units=units_to_send,
+                    platform=platform,
+                    resource_id=resource_id,
+                    quote_reply=True,
+                    media_group_cache=TELEGRAM_MEDIA_GROUP_CACHE,
+                )
+            else:
+                failures.append((platform, _failure_reason(None)))
+        except Exception as exc:
+            failures.append((platform, _failure_reason(exc)))
+            logger.exception(
+                f"[Telegram] 解析失败: platform={platform}, "
+                f"resource={_safe_resource_id(platform, resource_id)}, stage=parse"
+            )
+
+    if failures:
+        try:
+            await dispatch_telegram_units(
+                bot=bot,
+                event=event,
+                units=[TelegramEntity.text(_format_failure_notice(failures))],
+                platform="failure",
+                resource_id=str(event.message_id),
+                quote_reply=True,
+                report_result=False,
+                media_group_cache=TELEGRAM_MEDIA_GROUP_CACHE,
+            )
+        except Exception as exc:
+            logger.warning(f"[Telegram] 发送失败汇总失败: error={type(exc).__name__}")
+
+
 @media_parser.handle()
-async def handle_message(bot: Bot, event: GroupMessageEvent | PrivateMessageEvent):
+async def handle_message(
+    bot: Bot | TelegramBot,
+    event: (
+        GroupMessageEvent
+        | PrivateMessageEvent
+        | TelegramGroupMessageEvent
+        | TelegramPrivateMessageEvent
+    ),
+):
     from nonebot import logger
+
+    if is_telegram_event(event):
+        await _handle_telegram_message(bot, event)  # type: ignore[arg-type]
+        return
 
     if str(event.user_id) == str(bot.self_id):
         return
@@ -625,120 +1265,45 @@ async def build_messages_for_match(
     stitch_images: bool = False,
     image_session: ImageTranslationSession | None = None,
 ) -> list[MessageSegment]:
-    from nonebot import logger
-
-    if not permission_checker.check_platform(platform):
-        logger.debug(
-            f"[MediaParser] 平台未启用，跳过: platform={platform}, "
-            f"resource={_safe_resource_id(platform, resource_id)}"
-        )
+    payload = await _parse_match_payload(
+        platform=platform,
+        resource_id=resource_id,
+        parser=parser,
+        config=config,
+        permission_checker=permission_checker,
+        card_generator=card_generator,
+        need_translate=need_translate,
+        need_image_translation=need_image_translation,
+        stitch_images=stitch_images,
+        image_session=image_session,
+    )
+    if payload is None:
         return []
 
-    media_info = await parser.parse(resource_id)
-
-    should_translate = False
-    if (
-        need_translate
-        and config.media_parser_translate_enabled
-        and config.media_parser_translate_api_key
-        and permission_checker.check_translate_platform(platform)
-    ):
-        should_translate = True
-    elif (
-        config.media_parser_auto_translate_enabled
-        and config.media_parser_translate_api_key
-        and permission_checker.check_auto_translate_platform(platform)
-        and Translator.should_auto_translate(
-            media_info, config.media_parser_auto_translate_min_chars
-        )
-    ):
-        should_translate = True
-        logger.debug(f"[MediaParser] 自动翻译触发 ({platform})")
-
-    if should_translate:
-        try:
-            translator = Translator(config)
-            media_info = await translator.translate_media_info(media_info)
-        except Exception:
-            logger.exception(
-                f"[MediaParser] 翻译失败: platform={platform}, "
-                f"resource={_safe_resource_id(platform, resource_id)}, stage=translate"
-            )
-
     messages_to_send: list[MessageSegment] = []
-    feature_notices: list[str] = []
-    if need_image_translation and image_session is None:
-        image_session = ImageTranslationSession(config)
-    translate_images = bool(
-        need_image_translation and image_session and not image_session.unavailable_reason
-    )
-    stitch_twitter = stitch_images and platform == "twitter"
-    media_files: list[MediaFile] = []
-    if config.media_parser_send_media or translate_images or stitch_twitter:
+    if payload.card_image is not None:
+        messages_to_send.append(MessageSegment.image(payload.card_image))
+
+    if payload.title_text:
+        messages_to_send.append(MessageSegment.text(payload.title_text))
+
+    for file in payload.files_to_send:
         try:
-            media_files = await parser.download_media(media_info)
+            msg_segment = await process_media_file(file, config)
+            if msg_segment:
+                messages_to_send.append(msg_segment)
         except Exception:
             logger.exception(
-                f"[MediaParser] 媒体下载失败: platform={platform}, "
+                f"[MediaParser] 媒体处理失败: platform={platform}, "
                 f"resource={_safe_resource_id(platform, resource_id)}, stage=media"
             )
 
-    stitched_image: bytes | None = None
-    if stitch_twitter:
-        expected = media_info.media_urls
-        if len(expected) < 2 or any(media.get("type") != "image" for media in expected):
-            feature_notices.append("横向拼图需要本条推文包含至少两张静态图片，且没有视频或动图。")
-        elif len(media_files) != len(expected):
-            feature_notices.append("部分原图下载失败，本次未生成横向拼图。")
-        else:
-            try:
-                stitched_image = await asyncio.to_thread(
-                    compose_horizontal, [file.data for file in media_files]
-                )
-            except Exception as exc:
-                logger.warning(f"[MediaParser] 拼图失败: error={type(exc).__name__}")
-                feature_notices.append("横向拼图失败，已保留正常解析结果。")
-
-    if config.media_parser_send_card:
-        try:
-            card_options = {"twitter_stitched_image": stitched_image} if stitched_image else {}
-            card_image = await card_generator.generate(
-                media_info, preview_image_url=media_info.thumbnail, **card_options
-            )
-            messages_to_send.append(MessageSegment.image(card_image))
-        except Exception:
-            logger.exception(
-                f"[MediaParser] 卡片生成失败: platform={platform}, "
-                f"resource={_safe_resource_id(platform, resource_id)}, stage=card"
-            )
-
-    if platform in ("ehentai", "jm") and media_info.title:
-        title_text = media_info.title_jpn or media_info.title
-        messages_to_send.append(MessageSegment.text(title_text))
-
-    if config.media_parser_send_media:
-        files_to_send = list(media_files)
-        if stitched_image:
-            files_to_send.append(MediaFile(
-                filename=f"{resource_id}_horizontal.png",
-                data=stitched_image,
-                media_type="image",
-            ))
-        for file in files_to_send:
-            try:
-                msg_segment = await process_media_file(file, config)
-                if msg_segment:
-                    messages_to_send.append(msg_segment)
-            except Exception:
-                logger.exception(
-                    f"[MediaParser] 媒体处理失败: platform={platform}, "
-                    f"resource={_safe_resource_id(platform, resource_id)}, stage=media"
-                )
-
-    for notice in feature_notices:
+    for notice in payload.feature_notices:
         messages_to_send.extend(text_segments(notice))
-    if need_image_translation and image_session is not None:
-        messages_to_send.extend(await image_session.translate_files(media_files))
+    if payload.need_image_translation and payload.image_session is not None:
+        messages_to_send.extend(
+            await payload.image_session.translate_files(payload.media_files_for_translation)
+        )
 
     if not messages_to_send:
         logger.warning(

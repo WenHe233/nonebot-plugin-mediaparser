@@ -27,9 +27,16 @@ class RelayService:
             return False
         return int(event.user_id) in {int(user_id) for user_id in source_user_ids}
 
+    def _target_group_ids(self) -> list[int]:
+        return sorted(
+            int(group_id)
+            for group_id in self.config.media_parser_relay_target_group_ids
+            if int(group_id) > 0
+        )
+
     def has_targets(self) -> bool:
         return bool(
-            self.config.media_parser_relay_target_group_ids
+            self._target_group_ids()
             or self.config.media_parser_relay_target_private_ids
         )
 
@@ -72,7 +79,7 @@ class RelayService:
             return {}
 
         reports: DeliveryReports = {}
-        for group_id in sorted(self.config.media_parser_relay_target_group_ids):
+        for group_id in self._target_group_ids():
             result = await self._send_group_forward_with_retry(
                 bot, group_id, relay_messages, nickname="我的消息", timeout=120,
                 retry_times=self.config.media_parser_forward_retry_times,
@@ -101,7 +108,7 @@ class RelayService:
             return {}
 
         reports: DeliveryReports = {}
-        for group_id in sorted(self.config.media_parser_relay_target_group_ids):
+        for group_id in self._target_group_ids():
             if use_forward and self.config.media_parser_forward_message:
                 result = await self._send_group_forward_with_retry(
                     bot, group_id, messages, nickname=nickname, timeout=120,

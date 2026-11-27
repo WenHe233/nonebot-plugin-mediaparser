@@ -8,7 +8,7 @@ authors = [
 license = {text = "MIT"}
 readme = "README.md"
 requires-python = ">=3.10"
-keywords = ["nonebot", "nonebot2", "plugin", "twitter", "pixiv", "ehentai", "nga", "jm", "magnet", "media"]
+keywords = ["nonebot", "nonebot2", "plugin", "telegram", "twitter", "pixiv", "ehentai", "nga", "jm", "magnet", "media"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
@@ -21,11 +21,13 @@ classifiers = [
 dependencies = [
     "nonebot2>=2.0.0",
     "nonebot-adapter-onebot>=2.0.0",
+    "nonebot-adapter-telegram>=0.1.0b20",
     # 0.8 移除了本插件仍在使用的 template_to_pic 兼容接口。
     "nonebot-plugin-htmlrender>=0.3.0,<0.8.0",
     # htmlrender 的浏览器后端是本插件生成卡片的硬依赖；显式声明以避免镜像源元数据缺失。
     "playwright>=1.40.0",
     "nonebot2[fastapi]>=2.0.0",
+    "nonebot2[httpx]>=2.0.0",
     "nonebot2[websockets]>=2.0.0",
     "httpx>=0.25.0",
     "pydantic>=2.0.0",
@@ -33,6 +35,11 @@ dependencies = [
     "Pillow>=10.0.0",
     "fonttools[woff]>=4.50.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/WenHe233/nonebot-plugin-mediaparser"
+Repository = "https://github.com/WenHe233/nonebot-plugin-mediaparser"
+Issues = "https://github.com/WenHe233/nonebot-plugin-mediaparser/issues"
 
 [project.optional-dependencies]
 dev = [

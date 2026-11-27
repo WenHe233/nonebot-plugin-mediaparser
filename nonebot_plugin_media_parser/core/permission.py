@@ -4,7 +4,21 @@
 负责检查群组权限和平台启用状态
 """
 
-from nonebot.adapters.onebot.v11 import GroupMessageEvent, PrivateMessageEvent
+from nonebot.adapters.onebot.v11 import (
+    GroupMessageEvent as OneBotGroupMessageEvent,
+)
+from nonebot.adapters.onebot.v11 import (
+    PrivateMessageEvent as OneBotPrivateMessageEvent,
+)
+from nonebot.adapters.telegram.event import (
+    ForumTopicMessageEvent as TelegramForumTopicMessageEvent,
+)
+from nonebot.adapters.telegram.event import (
+    GroupMessageEvent as TelegramGroupMessageEvent,
+)
+from nonebot.adapters.telegram.event import (
+    PrivateMessageEvent as TelegramPrivateMessageEvent,
+)
 
 from ..config import MediaParserConfig
 
@@ -15,7 +29,16 @@ class PermissionChecker:
     def __init__(self, config: MediaParserConfig):
         self.config = config
 
-    def check_group(self, event: GroupMessageEvent | PrivateMessageEvent) -> bool:
+    def check_group(
+        self,
+        event: (
+            OneBotGroupMessageEvent
+            | OneBotPrivateMessageEvent
+            | TelegramGroupMessageEvent
+            | TelegramForumTopicMessageEvent
+            | TelegramPrivateMessageEvent
+        ),
+    ) -> bool:
         """
         检查群组是否有权限使用插件
 
@@ -26,10 +49,19 @@ class PermissionChecker:
             是否允许使用插件
         """
         # 私聊默认允许
-        if isinstance(event, PrivateMessageEvent):
+        if isinstance(event, (OneBotPrivateMessageEvent, TelegramPrivateMessageEvent)):
             return True
 
-        group_id = event.group_id
+        if isinstance(event, (TelegramGroupMessageEvent, TelegramForumTopicMessageEvent)):
+            group_id = int(event.chat.id)
+        elif hasattr(event, "group_id"):
+            group_id = int(event.group_id)
+        elif hasattr(event, "chat") and hasattr(event.chat, "id"):
+            if getattr(event.chat, "type", None) == "private":
+                return True
+            group_id = int(event.chat.id)
+        else:
+            return False
 
         if self.config.media_parser_group_mode == "whitelist":
             # 白名单模式：只有在列表中的群才允许
