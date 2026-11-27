@@ -11,6 +11,167 @@ from .delivery import DeliveryReports, DeliveryResult, deliver
 from .media_processor import MediaProcessor
 
 
+def _decode_base64_payload(value: str) -> bytes | None:
+    text = value.strip()
+    if not text:
+        return None
+    if text.startswith("base64://"):
+        text = text[9:]
+    elif text.startswith("data:") and ";base64," in text:
+        text = text.split(";base64,", 1)[1]
+    try:
+        decoded = base64.b64decode(text)
+        return decoded if decoded else None
+    except Exception:
+        return None
+
+
+async def resolve_onebot_media_bytes(
+    bot: Bot | object,
+    segment: MessageSegment,
+    *,
+    download_fn,
+) -> tuple[bytes | None, bool]:
+    """
+    跨容器安全解析 OneBot 媒体段（image / record / video）原始字节。
+    返回 (bytes | None, was_inline_bytes)。
+    兼容 NapCat 与 NoneBot 分属不同 Docker 容器时 API 返回不可访问容器内路径但附带 url / base64 的场景。
+    """
+    file_val = segment.data.get("file")
+    if isinstance(file_val, bytes):
+        return (file_val, True) if file_val else (None, False)
+
+    if isinstance(file_val, str):
+        if file_val.startswith("base64://") or (
+            file_val.startswith("data:") and ";base64," in file_val
+        ):
+            decoded = _decode_base64_payload(file_val)
+            return (decoded, True) if decoded else (None, False)
+
+    seen_urls: set[str] = set()
+    for candidate_url in (segment.data.get("url"), file_val):
+        if (
+            isinstance(candidate_url, str)
+            and candidate_url.startswith(("http://", "https://"))
+            and candidate_url not in seen_urls
+        ):
+            seen_urls.add(candidate_url)
+            try:
+                downloaded = await download_fn(candidate_url)
+                if downloaded:
+                    return downloaded, False
+            except Exception as exc:
+                logger.warning(f"[Relay] 下载媒体 URL 失败: error={type(exc).__name__}")
+
+    if not (
+        segment.type in {"image", "record", "video"}
+        and isinstance(file_val, str)
+        and file_val.strip()
+        and "://" not in file_val
+        and hasattr(bot, "call_api")
+    ):
+        return None, False
+
+    fid = file_val.strip()
+    infos: list[dict] = []
+    call_api = bot.call_api  # type: ignore[attr-defined]
+
+    if segment.type == "image":
+        try:
+            res = await call_api("get_image", file=fid)
+            if isinstance(res, dict):
+                infos.append(res)
+        except Exception as exc:
+            logger.warning(f"[Relay] 调用 get_image 失败: file={fid}, error={type(exc).__name__}")
+    elif segment.type == "record":
+        got_record = False
+        for kwargs in ({"file": fid, "out_format": "ogg"}, {"file": fid}):
+            try:
+                res = await call_api("get_record", **kwargs)
+                if isinstance(res, dict):
+                    infos.append(res)
+                    got_record = True
+                break
+            except Exception as exc:
+                logger.debug(f"[Relay] 调用 get_record 失败: kwargs={kwargs}, error={type(exc).__name__}")
+        if not got_record:
+            try:
+                res = await call_api("get_file", file_id=fid)
+                if isinstance(res, dict):
+                    infos.append(res)
+            except Exception as exc:
+                logger.warning(f"[Relay] 调用 get_file 获取语音失败: file={fid}, error={type(exc).__name__}")
+    elif segment.type == "video":
+        for kwargs in ({"file_id": fid}, {"file": fid}):
+            try:
+                res = await call_api("get_file", **kwargs)
+                if isinstance(res, dict):
+                    infos.append(res)
+                break
+            except Exception as exc:
+                logger.debug(f"[Relay] 调用 get_file 获取视频失败: kwargs={kwargs}, error={type(exc).__name__}")
+
+    for idx, info in enumerate(infos):
+        resolved = await _resolve_bytes_from_api_info(info, download_fn)
+        if resolved:
+            return resolved, False
+        # 若首个 get_record 返回字典但均不可读取（如仅含跨容器本地路径），继续尝试 get_file(file_id=...)
+        if segment.type == "record" and idx == 0 and len(infos) == 1:
+            try:
+                extra = await call_api("get_file", file_id=fid)
+                if isinstance(extra, dict):
+                    infos.append(extra)
+            except Exception:
+                pass
+
+    return None, False
+
+
+async def _resolve_bytes_from_api_info(info: dict, download_fn) -> bytes | None:
+    info_url = info.get("url")
+    if isinstance(info_url, str) and info_url.startswith(("http://", "https://")):
+        try:
+            downloaded = await download_fn(info_url)
+            if downloaded:
+                return downloaded
+        except Exception as exc:
+            logger.warning(f"[Relay] 从 API 返回 url 下载失败: error={type(exc).__name__}")
+
+    info_b64 = info.get("base64")
+    if isinstance(info_b64, str) and info_b64.strip():
+        decoded = _decode_base64_payload(info_b64)
+        if decoded:
+            return decoded
+
+    info_file = info.get("file")
+    if isinstance(info_file, str) and info_file.strip():
+        cleaned = info_file.strip()
+        if cleaned.startswith("base64://") or (
+            cleaned.startswith("data:") and ";base64," in cleaned
+        ):
+            decoded = _decode_base64_payload(cleaned)
+            if decoded:
+                return decoded
+        elif cleaned.startswith(("http://", "https://")):
+            try:
+                downloaded = await download_fn(cleaned)
+                if downloaded:
+                    return downloaded
+            except Exception as exc:
+                logger.warning(f"[Relay] 从 API 返回 file URL 下载失败: error={type(exc).__name__}")
+        elif "://" not in cleaned:
+            try:
+                local_data = await asyncio.to_thread(Path(cleaned).read_bytes)
+                if local_data:
+                    return local_data
+            except Exception as exc:
+                logger.warning(
+                    f"[Relay] 本地路径不可读（如跨容器挂载隔离）: path={cleaned}, error={type(exc).__name__}"
+                )
+
+    return None
+
+
 class RelayService:
     _recording_messages: dict[int, list[Message]] = {}
 
@@ -34,11 +195,15 @@ class RelayService:
             if int(group_id) > 0
         )
 
-    def has_targets(self) -> bool:
-        return bool(
-            self._target_group_ids()
-            or self.config.media_parser_relay_target_private_ids
+    def _target_private_ids(self) -> list[int]:
+        return sorted(
+            int(user_id)
+            for user_id in self.config.media_parser_relay_target_private_ids
+            if int(user_id) > 0
         )
+
+    def has_targets(self) -> bool:
+        return bool(self._target_group_ids() or self._target_private_ids())
 
     def start_recording(self, user_id: int) -> bool:
         key = int(user_id)
@@ -65,15 +230,42 @@ class RelayService:
             out.append(await self._rewrite_segment(bot, segment))
         return out
 
-    async def forward_message(self, bot: Bot, message: Message) -> DeliveryReports:
-        return await self.forward_messages(bot, [message], nickname="来源私聊转发", use_forward=False)
+    async def forward_message(
+        self, bot: Bot, message: Message, *, report_prefix: str = ""
+    ) -> DeliveryReports:
+        return await self.forward_messages(
+            bot,
+            [message],
+            nickname="来源私聊转发",
+            use_forward=False,
+            report_prefix=report_prefix,
+        )
 
-    async def forward_segments(self, bot: Bot, segments: list[MessageSegment]) -> DeliveryReports:
+    async def forward_segments(
+        self, bot: Bot, segments: list[MessageSegment], *, report_prefix: str = ""
+    ) -> DeliveryReports:
         messages = [Message(segment) for segment in segments]
-        return await self.forward_messages(bot, messages, nickname="媒体解析", use_forward=True)
+        return await self.forward_messages(
+            bot,
+            messages,
+            nickname="媒体解析",
+            use_forward=True,
+            report_prefix=report_prefix,
+        )
 
-    async def forward_recording(self, bot: Bot, messages: list[Message]) -> DeliveryReports:
-        relay_messages = [await self.build_relay_message(bot, message) for message in messages]
+    async def forward_recording(
+        self,
+        bot: Bot,
+        messages: list[Message],
+        *,
+        already_built: bool = False,
+        report_prefix: str = "",
+    ) -> DeliveryReports:
+        relay_messages = (
+            [self._clone_message(message) for message in messages]
+            if already_built
+            else [await self.build_relay_message(bot, message) for message in messages]
+        )
         relay_messages = [message for message in relay_messages if message]
         if not relay_messages:
             return {}
@@ -86,23 +278,29 @@ class RelayService:
             )
             if result.status == "failure":
                 result = await self._send_direct(bot, relay_messages, group_id=group_id)
-            reports[f"群 {group_id}"] = result
+            reports[f"{report_prefix}群 {group_id}"] = result
             self._log_result(f"group_id={group_id}", result)
             await asyncio.sleep(1)
 
-        for user_id in sorted(self.config.media_parser_relay_target_private_ids):
+        for user_id in self._target_private_ids():
             result = await self._send_private_forward_with_retry(
                 bot, user_id, relay_messages, nickname="我的消息", timeout=120,
                 retry_times=self.config.media_parser_forward_retry_times,
             )
             if result.status == "failure":
                 result = await self._send_direct(bot, relay_messages, user_id=user_id)
-            reports[f"私聊 {user_id}"] = result
+            reports[f"{report_prefix}私聊 {user_id}"] = result
             self._log_result(f"user_id={user_id}", result)
         return reports
 
     async def forward_messages(
-        self, bot: Bot, messages: list[Message], nickname: str, use_forward: bool
+        self,
+        bot: Bot,
+        messages: list[Message],
+        nickname: str,
+        use_forward: bool,
+        *,
+        report_prefix: str = "",
     ) -> DeliveryReports:
         if not messages:
             return {}
@@ -116,13 +314,15 @@ class RelayService:
                 )
             else:
                 result = await self._send_direct(bot, messages, group_id=group_id)
-            reports[f"群 {group_id}"] = result
+            reports[f"{report_prefix}群 {group_id}"] = result
             self._log_result(f"group_id={group_id}", result)
             await asyncio.sleep(1)
 
-        for user_id in sorted(self.config.media_parser_relay_target_private_ids):
-            reports[f"私聊 {user_id}"] = await self._send_direct(bot, messages, user_id=user_id)
-            self._log_result(f"user_id={user_id}", reports[f"私聊 {user_id}"])
+        for user_id in self._target_private_ids():
+            reports[f"{report_prefix}私聊 {user_id}"] = await self._send_direct(
+                bot, messages, user_id=user_id
+            )
+            self._log_result(f"user_id={user_id}", reports[f"{report_prefix}私聊 {user_id}"])
         return reports
 
     @staticmethod
@@ -271,24 +471,10 @@ class RelayService:
         return MessageSegment.record(payload)
 
     async def _get_segment_bytes(self, bot: Bot, segment: MessageSegment) -> bytes | None:
-        url = segment.data.get("url")
-        if isinstance(url, str) and url:
-            data = await self._download_bytes(url)
-            if data:
-                return data
-
-        if segment.type == "image":
-            file_id = segment.data.get("file")
-            if isinstance(file_id, str) and file_id:
-                try:
-                    data = await bot.call_api("get_image", file=file_id)
-                    file_path = data.get("file")
-                    if isinstance(file_path, str) and file_path:
-                        return await asyncio.to_thread(Path(file_path).read_bytes)
-                except Exception as e:
-                    logger.warning(f"[Relay] 获取图片原始数据失败: file={file_id}, err={e}")
-
-        return None
+        data, _ = await resolve_onebot_media_bytes(
+            bot, segment, download_fn=self._download_bytes
+        )
+        return data
 
     async def _download_bytes(self, url: str) -> bytes | None:
         try:

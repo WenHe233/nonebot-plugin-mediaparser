@@ -19,6 +19,13 @@ def test_code_defaults_match_documented_translation_defaults():
     assert config.media_parser_pixiv_r18g_enabled is False
     assert config.media_parser_telegram_spoiler is False
     assert config.media_parser_telegram_relay_spoiler is False
+    assert config.media_parser_telegram_group_mode == "blacklist"
+    assert config.media_parser_telegram_group_list == set()
+    assert config.media_parser_telegram_relay_source_user_id == set()
+    assert config.media_parser_telegram_relay_target_group_ids == set()
+    assert config.media_parser_telegram_relay_target_private_ids == set()
+    assert config.media_parser_telegram_rate_limit_exempt_users == set()
+    assert config.media_parser_telegram_rate_limit_exempt_groups == set()
 
     pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
     pyproject_text = pyproject_path.read_text(encoding="utf-8")

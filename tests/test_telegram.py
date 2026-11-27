@@ -9,14 +9,21 @@ import httpx
 import pytest
 from nonebot.adapters import Bot as BaseBot
 from nonebot.adapters.onebot.v11 import (
+    Bot as OneBotBot,
+)
+from nonebot.adapters.onebot.v11 import (
     GroupMessageEvent as OneBotGroupMessageEvent,
 )
 from nonebot.adapters.onebot.v11 import (
     Message as OneBotMessage,
 )
 from nonebot.adapters.onebot.v11 import (
+    MessageSegment as OneBotMessageSegment,
+)
+from nonebot.adapters.onebot.v11 import (
     PrivateMessageEvent as OneBotPrivateMessageEvent,
 )
+from nonebot.adapters.onebot.v11.exception import ActionFailed as OneBotActionFailed
 from nonebot.adapters.telegram import Adapter as TelegramAdapter
 from nonebot.adapters.telegram import Bot as TelegramBot
 from nonebot.adapters.telegram import Message as TelegramMessage
@@ -331,7 +338,9 @@ def test_permission_checker_supports_onebot_and_telegram_events():
     blacklist_checker = PermissionChecker(
         MediaParserConfig(
             media_parser_group_mode="blacklist",
-            media_parser_group_list={-100111, 8888},
+            media_parser_group_list={8888},
+            media_parser_telegram_group_mode="blacklist",
+            media_parser_telegram_group_list={-100111},
         )
     )
     assert blacklist_checker.check_group(tg_private) is True
@@ -343,13 +352,28 @@ def test_permission_checker_supports_onebot_and_telegram_events():
     whitelist_checker = PermissionChecker(
         MediaParserConfig(
             media_parser_group_mode="whitelist",
-            media_parser_group_list={-100222, 8888},
+            media_parser_group_list={8888},
+            media_parser_telegram_group_mode="whitelist",
+            media_parser_telegram_group_list={-100222},
         )
     )
     assert whitelist_checker.check_group(tg_private) is True
     assert whitelist_checker.check_group(tg_group) is False
     assert whitelist_checker.check_group(tg_topic) is True
     assert whitelist_checker.check_group(ob_group) is True
+
+    # 验证 QQ 与 Telegram 群组模式及列表彼此完全独立（例如 QQ 白名单 + Telegram 黑名单）
+    mixed_checker = PermissionChecker(
+        MediaParserConfig(
+            media_parser_group_mode="whitelist",
+            media_parser_group_list=set(),  # QQ 白名单为空 -> QQ 群全部拒绝
+            media_parser_telegram_group_mode="blacklist",
+            media_parser_telegram_group_list={-100111},  # TG 仅拉黑 -100111 -> -100222 允许
+        )
+    )
+    assert mixed_checker.check_group(ob_group) is False
+    assert mixed_checker.check_group(tg_group) is False
+    assert mixed_checker.check_group(tg_topic) is True
 
 
 def test_fits_telegram_photo_checks_size_dimension_sum_and_aspect_ratio():
@@ -857,8 +881,20 @@ def test_chunk_text_and_onebot_relay_ignores_negative_telegram_groups():
         media_parser_relay_enabled=True,
         media_parser_relay_source_user_id={1},
         media_parser_relay_target_group_ids={-1001234567890},
+        media_parser_telegram_relay_target_group_ids={-1001234567890},
+        media_parser_telegram_relay_target_private_ids={99901},
     )
     assert RelayService(only_tg_groups).has_targets() is False
+    assert TelegramRelayService(only_tg_groups).has_targets() is True
+
+    only_qq_targets = MediaParserConfig(
+        media_parser_relay_enabled=True,
+        media_parser_relay_source_user_id={1},
+        media_parser_relay_target_group_ids={888888},
+        media_parser_relay_target_private_ids={99901},
+    )
+    assert RelayService(only_qq_targets).has_targets() is True
+    assert TelegramRelayService(only_qq_targets).has_targets() is False
 
 
 @pytest.mark.asyncio
@@ -896,9 +932,10 @@ async def test_telegram_relay_realtime_unique_hash_and_recording_isolation(monke
     cfg = MediaParserConfig(
         media_parser_relay_enabled=True,
         media_parser_relay_source_user_id={777},
-        # 同时含正数 OneBot QQ 群 (888888) 与两个负数 Telegram 群 (-100111, -100222)
-        media_parser_relay_target_group_ids={888888, -100111, -100222},
-        media_parser_relay_target_private_ids={99901},
+        media_parser_relay_target_group_ids={888888},
+        media_parser_telegram_relay_source_user_id={777},
+        media_parser_telegram_relay_target_group_ids={-100111, -100222},
+        media_parser_telegram_relay_target_private_ids={99901},
         media_parser_modify_hash=True,
         media_parser_relay_unique_image=True,
     )
@@ -1087,10 +1124,10 @@ async def test_outgoing_album_cached_for_reply_translation_and_128mb_total_cap(m
 @pytest.mark.asyncio
 async def test_self_message_ignored_and_negative_group_exempt_from_rate_limit(monkeypatch):
     cfg = MediaParserConfig(
-        media_parser_group_mode="blacklist",
-        media_parser_group_list={-100999},
+        media_parser_telegram_group_mode="blacklist",
+        media_parser_telegram_group_list={-100999},
         media_parser_rate_limit_enabled=True,
-        media_parser_rate_limit_exempt_groups={-100888},
+        media_parser_telegram_rate_limit_exempt_groups={-100888},
     )
     monkeypatch.setattr(plugin, "get_config", lambda: cfg)
     limiter = SimpleNamespace(
@@ -1369,8 +1406,8 @@ async def test_normal_telegram_spoiler_switch_and_notice_scope_isolation(monkeyp
         media_parser_rate_limit_hourly=2,
         media_parser_rate_limit_db_path=str(tmp_path / "spoiler_rl.db"),
         media_parser_relay_enabled=True,
-        media_parser_relay_source_user_id={777},
-        media_parser_relay_target_group_ids={-100999},
+        media_parser_telegram_relay_source_user_id={777},
+        media_parser_telegram_relay_target_group_ids={-100999},
     )
     limiter = RateLimiter(cfg)
     await limiter.setup()
@@ -1563,9 +1600,9 @@ async def test_telegram_relay_spoiler_text_links_incoming_preservation_and_isola
         media_parser_telegram_spoiler=False,
         media_parser_telegram_relay_spoiler=True,
         media_parser_relay_enabled=True,
-        media_parser_relay_source_user_id={777},
-        media_parser_relay_target_group_ids={-100111, -100222},
-        media_parser_relay_target_private_ids={88801},
+        media_parser_telegram_relay_source_user_id={777},
+        media_parser_telegram_relay_target_group_ids={-100111, -100222},
+        media_parser_telegram_relay_target_private_ids={88801},
         media_parser_modify_hash=True,
         media_parser_relay_unique_image=True,
         media_parser_rate_limit_enabled=False,
@@ -1756,5 +1793,958 @@ async def test_telegram_relay_spoiler_text_links_incoming_preservation_and_isola
     assert len(sent_docs) == 3 and all(d.get("has_spoiler") is None for d in sent_docs)
     assert len(sent_videos) == 3 and all(d["has_spoiler"] is True for d in sent_videos)
     assert len(sent_anims) == 3 and all(d["has_spoiler"] is True for d in sent_anims)
+
+
+def _make_onebot_private_event(
+    *,
+    user_id: int = 10001,
+    message: OneBotMessage,
+    nickname: str = "QQUser",
+) -> OneBotPrivateMessageEvent:
+    raw_text = message.extract_plain_text()
+    return OneBotPrivateMessageEvent.model_validate(
+        {
+            "time": 1700000000,
+            "self_id": 999,
+            "post_type": "message",
+            "message_type": "private",
+            "sub_type": "friend",
+            "message_id": 801,
+            "user_id": user_id,
+            "message": message,
+            "original_message": message,
+            "raw_message": raw_text,
+            "font": 0,
+            "sender": {"user_id": user_id, "nickname": nickname},
+        }
+    )
+
+
+def _make_onebot_group_event(
+    *,
+    group_id: int = 8888,
+    user_id: int = 10001,
+    text: str = "https://x.com/u/status/1",
+) -> OneBotGroupMessageEvent:
+    return OneBotGroupMessageEvent.model_validate(
+        {
+            "time": 1700000000,
+            "self_id": 999,
+            "post_type": "message",
+            "message_type": "group",
+            "sub_type": "normal",
+            "message_id": 802,
+            "group_id": group_id,
+            "user_id": user_id,
+            "message": OneBotMessage(text),
+            "raw_message": text,
+            "font": 0,
+            "sender": {"user_id": user_id, "nickname": "QQUser"},
+        }
+    )
+
+
+@pytest.mark.asyncio
+async def test_dedicated_telegram_group_and_rate_limit_exemptions_independent_from_qq(
+    monkeypatch, tmp_path
+):
+    """验证 Telegram 专属群组黑白名单与专属限速豁免配置与 QQ 侧彻底解耦。"""
+    cfg = MediaParserConfig(
+        # QQ 为白名单且仅放行 8888；TG 为白名单且仅放行 -100222
+        media_parser_group_mode="whitelist",
+        media_parser_group_list={8888},
+        media_parser_telegram_group_mode="whitelist",
+        media_parser_telegram_group_list={-100222},
+        media_parser_rate_limit_enabled=True,
+        media_parser_rate_limit_hourly=1,
+        media_parser_rate_limit_db_path=str(tmp_path / "indep_rl.db"),
+        # 仅在 TG 豁免名单中加入 user_id=5555 与 group_id=-100222（不应豁免同号 QQ 用户 5555）
+        media_parser_telegram_rate_limit_exempt_users={5555},
+        media_parser_telegram_rate_limit_exempt_groups={-100333},
+    )
+    limiter = RateLimiter(cfg)
+    await limiter.setup()
+    monkeypatch.setattr(plugin, "get_config", lambda: cfg)
+    monkeypatch.setattr(plugin, "get_limiter", lambda config: limiter)
+
+    fake_parser = SimpleNamespace(
+        parse=AsyncMock(
+            return_value=MediaInfo(
+                platform="twitter",
+                resource_id="1",
+                url="https://x.com/u/status/1",
+                title="T",
+            )
+        ),
+        download_media=AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(plugin.LinkRouter, "match", lambda text: [("twitter", "1", fake_parser)])
+    monkeypatch.setattr(
+        plugin.CardGenerator, "generate", AsyncMock(return_value=make_png(30, 30))
+    )
+
+    try:
+        # 1. RateLimiter.is_exempt 平台隔离校验
+        assert limiter.is_exempt(5555, None) is False  # 默认 onebot -> 不命中 TG 专属豁免
+        assert limiter.is_exempt(5555, None, "telegram") is True
+        assert limiter.is_exempt(9999, -100333) is False
+        assert limiter.is_exempt(9999, -100333, "telegram") is True
+
+        # 2. Telegram 群白名单独立控制：-100111 被拒绝，-100222 被允许
+        tg_bot, tg_calls = make_real_tg_bot(monkeypatch)
+        await plugin.handle_message(
+            tg_bot,
+            make_tg_update_event(chat_id=-100111, user_id=5555, text="https://x.com/u/status/1"),
+        )
+        assert tg_calls == []
+
+        # TG 豁免用户 5555 在放行群 -100222 连续触发 2 次均不受 hourly=1 限制
+        for _ in range(2):
+            await plugin.handle_message(
+                tg_bot,
+                make_tg_update_event(
+                    chat_id=-100222, user_id=5555, text="https://x.com/u/status/1"
+                ),
+            )
+        assert [api for api, _ in tg_calls] == ["send_photo", "send_photo"]
+
+        # 3. 相同数字 ID 5555 的 QQ 用户在 QQ 放行群 8888 触发第 2 次时仍正常命中每小时上限 1！
+        ob_bot = SimpleNamespace(self_id="999", send=AsyncMock(), call_api=AsyncMock())
+        await plugin.handle_message(
+            ob_bot, _make_onebot_group_event(group_id=8888, user_id=5555)
+        )
+        await plugin.handle_message(
+            ob_bot, _make_onebot_group_event(group_id=8888, user_id=5555)
+        )
+        sent_texts = [str(c.args[1]) for c in ob_bot.send.call_args_list]
+        assert any("每小时" in t for t in sent_texts)
+    finally:
+        await limiter.aclose()
+
+
+@pytest.mark.asyncio
+async def test_cross_platform_qq_to_telegram_relay_single_and_recording_and_failure_merge(
+    monkeypatch,
+):
+    """验证 QQ 私聊触发跨平台转发（实时单条 + 合并转发录制）：单次解析、双端投递、TG 遮罩与双端失败汇总。"""
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+
+    cfg = MediaParserConfig(
+        media_parser_relay_enabled=True,
+        media_parser_relay_source_user_id={10001},
+        media_parser_relay_target_group_ids={8888},
+        media_parser_relay_target_private_ids={9999},
+        media_parser_telegram_relay_target_group_ids={-100111, -100222},
+        media_parser_telegram_relay_target_private_ids={77701},
+        media_parser_telegram_relay_spoiler=True,
+        media_parser_modify_hash=True,
+        media_parser_relay_unique_image=True,
+        media_parser_forward_message=True,
+        media_parser_rate_limit_enabled=False,
+    )
+    monkeypatch.setattr(plugin, "get_config", lambda: cfg)
+
+    parse_calls = 0
+    download_calls = 0
+
+    async def fake_parse(rid: str):
+        nonlocal parse_calls
+        parse_calls += 1
+        return MediaInfo(
+            platform="twitter",
+            resource_id=rid,
+            url=f"https://x.com/u/status/{rid}",
+            title="Cross Tweet",
+        )
+
+    async def fake_download(info: MediaInfo):
+        nonlocal download_calls
+        download_calls += 1
+        return [
+            MediaFile(filename="1.png", data=make_png(20, 20, "orange"), media_type="image"),
+            MediaFile(filename="2.png", data=make_png(22, 20, "cyan"), media_type="image"),
+        ]
+
+    tw_parser = SimpleNamespace(
+        parse=AsyncMock(side_effect=fake_parse),
+        download_media=AsyncMock(side_effect=fake_download),
+    )
+    monkeypatch.setattr(
+        plugin.LinkRouter,
+        "match",
+        lambda text: [("twitter", "777", tw_parser)] if "x.com/u/status/777" in text else [],
+    )
+    card_mock = AsyncMock(return_value=make_png(80, 60, "white"))
+    monkeypatch.setattr(plugin.CardGenerator, "generate", card_mock)
+
+    tg_fail_chat: set[int] = set()
+
+    def tg_api_handler(api, data):
+        if data.get("chat_id") in tg_fail_chat and api != "get_file":
+            raise ActionFailed("Bad Request: chat not found")
+        return None
+
+    tg_bot, tg_calls = make_real_tg_bot(monkeypatch, api_handler=tg_api_handler)
+
+    ob_adapter = SimpleNamespace(get_name=lambda: "OneBot V11")
+    ob_bot = OneBotBot(ob_adapter, "999")  # type: ignore[arg-type]
+    ob_api_calls: list[tuple[str, dict]] = []
+    ob_fail_group: set[int] = set()
+
+    async def ob_call_api(api: str, **kwargs):
+        ob_api_calls.append((api, kwargs))
+        if kwargs.get("group_id") in ob_fail_group:
+            raise OneBotActionFailed(retcode=100)
+        return {"message_id": 1}
+
+    ob_send_mock = AsyncMock()
+    monkeypatch.setattr(ob_bot, "call_api", ob_call_api)
+    monkeypatch.setattr(ob_bot, "send", ob_send_mock)
+    monkeypatch.setattr(plugin, "get_bots", lambda: {"999": ob_bot, tg_bot.self_id: tg_bot})
+
+    # 1. 实时单条转发：文本 + @提及 + 图片 + 推文链接
+    src_img = make_png(16, 16, "green")
+    single_msg = OneBotMessage(
+        [
+            OneBotMessageSegment.text("看看这张图 "),
+            OneBotMessageSegment.at(123456),
+            OneBotMessageSegment.text(" https://x.com/u/status/777"),
+            OneBotMessageSegment.image(src_img),
+        ]
+    )
+    await plugin.handle_message(
+        ob_bot, _make_onebot_private_event(user_id=10001, message=single_msg)
+    )
+
+    # 核心断言：链接解析、原图下载与卡片生成严格只执行 1 次！
+    assert parse_calls == 1
+    assert download_calls == 1
+    assert card_mock.await_count == 1
+
+    # QQ 目标收到原消息 + 解析合并转发
+    assert any(
+        api == "send_group_msg" and kw.get("group_id") == 8888 for api, kw in ob_api_calls
+    )
+    assert any(
+        api == "send_group_forward_msg" and kw.get("group_id") == 8888
+        for api, kw in ob_api_calls
+    )
+    assert any(
+        api == "send_private_msg" and kw.get("user_id") == 9999 for api, kw in ob_api_calls
+    )
+
+    # Telegram 目标（-100222, -100111, 77701）收到转换后的带 caption 原图 + 预览卡片 + 双图相册，且全部带 Spoiler！
+    relayed_tg_orig = [
+        d for api, d in tg_calls if api == "send_photo" and d.get("caption") is not None
+    ]
+    assert [d["chat_id"] for d in relayed_tg_orig] == [-100222, -100111, 77701]
+    for d in relayed_tg_orig:
+        assert "@123456" in d["caption"]
+        assert "https://x.com/u/status/777" in d["caption"]
+        assert d["has_spoiler"] is True
+        assert d["caption_entities"] and d["caption_entities"][0].type == "spoiler"
+
+    relayed_tg_cards = [
+        d for api, d in tg_calls if api == "send_photo" and d.get("caption") is None
+    ]
+    assert [d["chat_id"] for d in relayed_tg_cards] == [-100222, -100111, 77701]
+    assert all(d["has_spoiler"] is True for d in relayed_tg_cards)
+
+    relayed_tg_albums = [d for api, d in tg_calls if api == "send_media_group"]
+    assert [d["chat_id"] for d in relayed_tg_albums] == [-100222, -100111, 77701]
+    assert all(
+        all(item.has_spoiler is True for item in d["media"]) for d in relayed_tg_albums
+    )
+
+    # 2. `合并转发` ... `end` 录制模式 + 双端部分目标投递失败报告合并（群 8888 + TG群 -100111）
+    parse_calls = 0
+    download_calls = 0
+    card_mock.reset_mock()
+    tg_calls.clear()
+    ob_api_calls.clear()
+    ob_send_mock.reset_mock()
+    ob_fail_group.add(8888)
+    tg_fail_chat.add(-100111)
+
+    await plugin.handle_message(
+        ob_bot, _make_onebot_private_event(user_id=10001, message=OneBotMessage("合并转发"))
+    )
+    await plugin.handle_message(
+        ob_bot,
+        _make_onebot_private_event(
+            user_id=10001,
+            message=OneBotMessage([OneBotMessageSegment.image(make_gif())]),
+        ),
+    )
+    await plugin.handle_message(
+        ob_bot,
+        _make_onebot_private_event(
+            user_id=10001,
+            message=OneBotMessage("第二条 https://x.com/u/status/777"),
+        ),
+    )
+    await plugin.handle_message(
+        ob_bot, _make_onebot_private_event(user_id=10001, message=OneBotMessage("end"))
+    )
+
+    # 录制模式下同样仅解析 1 次，GIF 自动映射为 Telegram send_animation
+    assert parse_calls == 1
+    assert download_calls == 1
+    assert card_mock.await_count == 1
+    assert any(api == "send_animation" and d["has_spoiler"] is True for api, d in tg_calls)
+
+    # QQ 发送者收到合并后的双端失败通知（同时包含 `群 8888` 与 `TG群 -100111`，且不误报“已合并转发”）
+    feedback_texts = [str(c.args[1]) for c in ob_send_mock.call_args_list]
+    assert any("开始记录合并转发消息" in t for t in feedback_texts)
+    assert any("群 8888：" in t and "失败" in t for t in feedback_texts)
+    assert any("TG群 -100111：" in t and "失败" in t for t in feedback_texts)
+    assert not any("已合并转发" in t for t in feedback_texts)
+
+
+@pytest.mark.asyncio
+async def test_qq_to_telegram_only_relay_without_qq_targets(monkeypatch):
+    """验证 QQ 私聊触发转发时仅配置 MEDIA_PARSER_TELEGRAM_RELAY_TARGET_GROUP_IDS（无 QQ 目标群/私聊）正常工作。"""
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    cfg = MediaParserConfig(
+        media_parser_relay_enabled=True,
+        media_parser_relay_source_user_id={10001},
+        media_parser_relay_target_group_ids=set(),
+        media_parser_relay_target_private_ids=set(),
+        media_parser_telegram_relay_target_group_ids={-100555},
+        media_parser_modify_hash=False,
+        media_parser_rate_limit_enabled=False,
+    )
+    monkeypatch.setattr(plugin, "get_config", lambda: cfg)
+
+    tw_parser = SimpleNamespace(
+        parse=AsyncMock(
+            return_value=MediaInfo(
+                platform="twitter",
+                resource_id="88",
+                url="https://x.com/u/status/88",
+                title="TG Only",
+            )
+        ),
+        download_media=AsyncMock(
+            return_value=[
+                MediaFile(filename="1.png", data=make_png(16, 16), media_type="image"),
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        plugin.LinkRouter,
+        "match",
+        lambda text: [("twitter", "88", tw_parser)] if "x.com/u/status/88" in text else [],
+    )
+    monkeypatch.setattr(
+        plugin.CardGenerator, "generate", AsyncMock(return_value=make_png(50, 40))
+    )
+
+    tg_bot, tg_calls = make_real_tg_bot(monkeypatch)
+    ob_bot = OneBotBot(SimpleNamespace(get_name=lambda: "OneBot V11"), "999")  # type: ignore[arg-type]
+    ob_call_api = AsyncMock()
+    ob_send = AsyncMock()
+    monkeypatch.setattr(ob_bot, "call_api", ob_call_api)
+    monkeypatch.setattr(ob_bot, "send", ob_send)
+    monkeypatch.setattr(plugin, "get_bots", lambda: {"999": ob_bot, tg_bot.self_id: tg_bot})
+
+    await plugin.handle_message(
+        ob_bot,
+        _make_onebot_private_event(
+            user_id=10001,
+            message=OneBotMessage("直发TG https://x.com/u/status/88"),
+        ),
+    )
+
+    # OneBot 侧不调用任何目标群/私聊发送 API；Telegram -100555 收到原文本 + 卡片 + 媒体图
+    ob_call_api.assert_not_called()
+    ob_send.assert_not_called()
+    assert tw_parser.parse.await_count == 1
+    assert [(api, d["chat_id"]) for api, d in tg_calls] == [
+        ("send_message", -100555),
+        ("send_photo", -100555),
+        ("send_photo", -100555),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_telegram_to_qq_cross_platform_relay_single_and_recording(monkeypatch):
+    """验证 Telegram 私聊触发转发（实时单条 + 合并转发录制）同步桥接至 QQ 目标群/私聊且仅解析一次。"""
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    raw_photo = make_png(20, 20, "blue")
+
+    class StreamClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, method: str, url: str):
+            class _Resp:
+                status_code = 200
+
+                async def __aenter__(self_inner):
+                    return self_inner
+
+                async def __aexit__(self_inner, *args):
+                    return False
+
+                async def aiter_bytes(self_inner):
+                    yield raw_photo
+
+            return _Resp()
+
+    monkeypatch.setattr(tg_core.httpx, "AsyncClient", StreamClient)
+
+    cfg = MediaParserConfig(
+        media_parser_relay_enabled=True,
+        media_parser_telegram_relay_source_user_id={777},
+        media_parser_telegram_relay_target_group_ids={-100111},
+        media_parser_relay_target_group_ids={8888},
+        media_parser_relay_target_private_ids={9999},
+        media_parser_forward_message=True,
+        media_parser_modify_hash=True,
+        media_parser_telegram_relay_spoiler=True,
+        media_parser_rate_limit_enabled=False,
+    )
+    monkeypatch.setattr(plugin, "get_config", lambda: cfg)
+
+    tw_parser = SimpleNamespace(
+        parse=AsyncMock(
+            return_value=MediaInfo(
+                platform="twitter",
+                resource_id="555",
+                url="https://x.com/u/status/555",
+                title="From TG",
+            )
+        ),
+        download_media=AsyncMock(
+            return_value=[
+                MediaFile(filename="1.png", data=make_png(18, 18), media_type="image"),
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        plugin.LinkRouter,
+        "match",
+        lambda text: [("twitter", "555", tw_parser)] if "x.com/u/status/555" in text else [],
+    )
+    monkeypatch.setattr(
+        plugin.CardGenerator, "generate", AsyncMock(return_value=make_png(60, 40))
+    )
+
+    tg_bot, tg_calls = make_real_tg_bot(monkeypatch)
+    ob_bot = OneBotBot(SimpleNamespace(get_name=lambda: "OneBot V11"), "999")  # type: ignore[arg-type]
+    ob_calls: list[tuple[str, dict]] = []
+    fail_qq_group = False
+
+    async def ob_call_api(api: str, **kwargs):
+        ob_calls.append((api, kwargs))
+        if fail_qq_group and kwargs.get("group_id") == 8888:
+            raise OneBotActionFailed(retcode=100)
+        return {"message_id": 1}
+
+    monkeypatch.setattr(ob_bot, "call_api", ob_call_api)
+    monkeypatch.setattr(plugin, "get_bots", lambda: {"999": ob_bot, tg_bot.self_id: tg_bot})
+
+    # 1. Telegram 私聊单条消息（带图片 + 链接）-> 同时投递到 TG 群 -100111 与 QQ 群 8888 / QQ 私聊 9999
+    ev = make_tg_update_event(
+        chat_id=777,
+        chat_type="private",
+        user_id=777,
+        caption="来自TG https://x.com/u/status/555",
+        photo_file_id="tg_src_photo",
+    )
+    await plugin.handle_message(tg_bot, ev)
+
+    assert tw_parser.parse.await_count == 1
+    assert tw_parser.download_media.await_count == 1
+
+    # TG 源文件仅下载 1 次；TG 目标收到带遮罩的原图与解析图
+    assert [api for api, _ in tg_calls if api == "get_file"] == ["get_file"]
+    tg_send_calls = [(api, d) for api, d in tg_calls if api != "get_file"]
+    assert [d["chat_id"] for _, d in tg_send_calls] == [-100111, -100111, -100111]
+    assert all(d.get("has_spoiler") is True for _, d in tg_send_calls)
+
+    # QQ 目标收到转换后的图文消息（明文文本 + base64 图片）+ 解析合并转发
+    qq_grp_orig = [
+        kw["message"]
+        for api, kw in ob_calls
+        if api == "send_group_msg" and kw.get("group_id") == 8888
+    ]
+    assert len(qq_grp_orig) == 1
+    assert "来自TG https://x.com/u/status/555" in qq_grp_orig[0].extract_plain_text()
+    assert any(seg.type == "image" for seg in qq_grp_orig[0])
+    assert any(
+        api == "send_group_forward_msg" and kw.get("group_id") == 8888 for api, kw in ob_calls
+    )
+    assert any(
+        api == "send_private_msg" and kw.get("user_id") == 9999 for api, kw in ob_calls
+    )
+
+    # 2. Telegram `合并转发` ... `end` 录制模式 + QQ 目标失败时向 TG 发送者报告 `QQ群 8888`
+    tw_parser.parse.reset_mock()
+    tg_calls.clear()
+    ob_calls.clear()
+    fail_qq_group = True
+
+    await plugin.handle_message(
+        tg_bot, make_tg_update_event(chat_id=777, chat_type="private", user_id=777, text="合并转发")
+    )
+    await plugin.handle_message(
+        tg_bot,
+        make_tg_update_event(
+            chat_id=777,
+            chat_type="private",
+            user_id=777,
+            text="录制跨端 https://x.com/u/status/555",
+        ),
+    )
+    await plugin.handle_message(
+        tg_bot, make_tg_update_event(chat_id=777, chat_type="private", user_id=777, text="end")
+    )
+
+    assert tw_parser.parse.await_count == 1
+    tg_source_notices = [
+        d["text"] for api, d in tg_calls if api == "send_message" and d["chat_id"] == 777
+    ]
+    assert any("QQ群 8888：" in t and "失败" in t for t in tg_source_notices)
+
+
+@pytest.mark.asyncio
+async def test_napcat_multi_container_media_resolution_url_and_base64_fallbacks(monkeypatch):
+    """验证 NapCat 与 NoneBot 分属不同容器（file=/app/.config/QQ/... 本地不存在）时 url/base64 回退且仅下载/改哈希一次。"""
+    import base64 as b64_mod
+
+    raw_png = make_png(16, 16, "red")
+    raw_ogg = b"OggS-fake-voice-payload"
+    raw_mp4 = b"ftypisom-fake-video-payload"
+
+    img_hash_calls = 0
+    bin_hash_calls = 0
+    orig_img_hash = tg_core.MediaProcessor.modify_hash_for_image
+    orig_bin_hash = tg_core.MediaProcessor.modify_hash
+
+    def tracked_img_hash(data: bytes) -> bytes:
+        nonlocal img_hash_calls
+        img_hash_calls += 1
+        return orig_img_hash(data)
+
+    def tracked_bin_hash(data: bytes) -> bytes:
+        nonlocal bin_hash_calls
+        bin_hash_calls += 1
+        return orig_bin_hash(data)
+
+    monkeypatch.setattr(tg_core.MediaProcessor, "modify_hash_for_image", staticmethod(tracked_img_hash))
+    monkeypatch.setattr(tg_core.MediaProcessor, "modify_hash", staticmethod(tracked_bin_hash))
+
+    cfg = MediaParserConfig(media_parser_modify_hash=True, media_parser_timeout=5)
+    relay_svc = RelayService(cfg)
+
+    # 场景 A：segment 无直连 url，get_image 返回跨容器不可读路径 + 可用 url + base64 -> 优先下载 url 1 次、改哈希 1 次
+    download_urls: list[str] = []
+
+    async def fake_download_ok(url: str) -> bytes | None:
+        download_urls.append(url)
+        return raw_png
+
+    monkeypatch.setattr(relay_svc, "_download_bytes", fake_download_ok)
+
+    api_calls_a: list[tuple[str, dict]] = []
+
+    async def napcat_api_a(api: str, **kwargs):
+        api_calls_a.append((api, kwargs))
+        return {
+            "file": "/app/.config/QQ/nt_qq_xxx/pic/missing_in_nonebot.png",
+            "url": "https://multimedia.nt.qq.com.cn/download?appid=1406",
+            "base64": b64_mod.b64encode(raw_png).decode(),
+        }
+
+    bot_a = SimpleNamespace(self_id="999", call_api=AsyncMock(side_effect=napcat_api_a))
+    src_msg_a = OneBotMessage([OneBotMessageSegment("image", {"file": "napcat_img_id_1"})])
+    rewritten_a = await relay_svc.build_relay_message(bot_a, src_msg_a)
+    tg_batches_a = await tg_core.convert_onebot_message_for_telegram_relay(
+        bot_a, rewritten_a, cfg, already_rewritten=True
+    )
+
+    assert len(api_calls_a) == 1 and api_calls_a[0][0] == "get_image"
+    assert download_urls == ["https://multimedia.nt.qq.com.cn/download?appid=1406"]
+    assert img_hash_calls == 1
+    assert len(tg_batches_a) == 1 and tg_batches_a[0][0].type == "photo"
+
+    # 场景 B：image / record / video 的 url 全部失效抛错，且容器内路径不存在 -> 独立 try/except 平滑回退至 base64，不二次下载或改哈希
+    img_hash_calls = 0
+    bin_hash_calls = 0
+
+    async def fake_download_fail(url: str) -> bytes | None:
+        raise httpx.ConnectError("CDN unreachable")
+
+    monkeypatch.setattr(relay_svc, "_download_bytes", fake_download_fail)
+
+    api_calls_b: list[tuple[str, dict]] = []
+
+    async def napcat_api_b(api: str, **kwargs):
+        api_calls_b.append((api, kwargs))
+        if api == "get_image":
+            return {
+                "file": "/app/.config/QQ/missing.png",
+                "url": "https://expired.example.com/1.png",
+                "base64": b64_mod.b64encode(raw_png).decode(),
+            }
+        if api == "get_record":
+            return {
+                "file": "/app/.config/QQ/missing.ogg",
+                "base64": f"base64://{b64_mod.b64encode(raw_ogg).decode()}",
+            }
+        if api == "get_file":
+            return {
+                "file": "/app/.config/QQ/missing.mp4",
+                "url": "https://expired.example.com/1.mp4",
+                "base64": b64_mod.b64encode(raw_mp4).decode(),
+            }
+        return {}
+
+    bot_b = SimpleNamespace(self_id="999", call_api=AsyncMock(side_effect=napcat_api_b))
+    src_msg_b = OneBotMessage(
+        [
+            OneBotMessageSegment("image", {"file": "fid_img"}),
+            OneBotMessageSegment("record", {"file": "fid_rec"}),
+            OneBotMessageSegment("video", {"file": "fid_vid"}),
+        ]
+    )
+    rewritten_b = await relay_svc.build_relay_message(bot_b, src_msg_b)
+    tg_batches_b = await tg_core.convert_onebot_message_for_telegram_relay(
+        bot_b, rewritten_b, cfg, already_rewritten=True
+    )
+
+    assert [name for name, _ in api_calls_b] == ["get_image", "get_record", "get_file"]
+    assert img_hash_calls == 1
+    assert bin_hash_calls == 2
+    assert [seg.type for batch in tg_batches_b for seg in batch] == ["photo", "voice", "video"]
+
+    # 场景 C：modify_hash=False（QQ->TG 直转）时，_extract_onebot_segment_bytes 遇到 info.url 抛错同样回退至 info.base64
+    class FailingHttpClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url: str):
+            raise httpx.ConnectError("dead url")
+
+    monkeypatch.setattr(tg_core.httpx, "AsyncClient", FailingHttpClient)
+    cfg_no_hash = MediaParserConfig(media_parser_modify_hash=False)
+    api_calls_b.clear()
+    tg_batches_c = await tg_core.convert_onebot_message_for_telegram_relay(
+        bot_b, src_msg_b, cfg_no_hash, already_rewritten=False
+    )
+    assert [name for name, _ in api_calls_b] == ["get_image", "get_record", "get_file"]
+    assert [seg.type for batch in tg_batches_c for seg in batch] == ["photo", "voice", "video"]
+
+
+@pytest.mark.asyncio
+async def test_qq_recording_with_reply_face_json_segments_cross_relays_cleanly(monkeypatch):
+    """验证 QQ 合并转发录制期间 original_message 含 reply / face / json 等非标准段时，跨端转发不崩溃且正常确认。"""
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    cfg = MediaParserConfig(
+        media_parser_relay_enabled=True,
+        media_parser_relay_source_user_id={10001},
+        media_parser_relay_target_group_ids={8888},
+        media_parser_telegram_relay_target_group_ids={-100111},
+        media_parser_modify_hash=True,
+        media_parser_rate_limit_enabled=False,
+    )
+    monkeypatch.setattr(plugin, "get_config", lambda: cfg)
+
+    tw_parser = SimpleNamespace(
+        parse=AsyncMock(
+            return_value=MediaInfo(
+                platform="twitter",
+                resource_id="321",
+                url="https://x.com/u/status/321",
+                title="Rec",
+            )
+        ),
+        download_media=AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(
+        plugin.LinkRouter,
+        "match",
+        lambda text: [("twitter", "321", tw_parser)] if "x.com/u/status/321" in text else [],
+    )
+    monkeypatch.setattr(
+        plugin.CardGenerator, "generate", AsyncMock(return_value=make_png(40, 40))
+    )
+
+    tg_bot, tg_calls = make_real_tg_bot(monkeypatch)
+    ob_bot = OneBotBot(SimpleNamespace(get_name=lambda: "OneBot V11"), "999")  # type: ignore[arg-type]
+    ob_api_calls: list[tuple[str, dict]] = []
+    ob_send = AsyncMock()
+    monkeypatch.setattr(
+        ob_bot,
+        "call_api",
+        AsyncMock(side_effect=lambda api, **kw: ob_api_calls.append((api, kw)) or {"message_id": 1}),
+    )
+    monkeypatch.setattr(ob_bot, "send", ob_send)
+    monkeypatch.setattr(plugin, "get_bots", lambda: {"999": ob_bot, tg_bot.self_id: tg_bot})
+
+    await plugin.handle_message(
+        ob_bot, _make_onebot_private_event(user_id=10001, message=OneBotMessage("合并转发"))
+    )
+    complex_msg = OneBotMessage(
+        [
+            OneBotMessageSegment.reply(500),
+            OneBotMessageSegment.face(14),
+            OneBotMessageSegment("json", {"data": '{"app":"com.tencent.miniapp"}'}),
+            OneBotMessageSegment.at("all"),
+            OneBotMessageSegment.text(" 复杂消息 https://x.com/u/status/321"),
+            OneBotMessageSegment.image(make_png(16, 16)),
+        ]
+    )
+    await plugin.handle_message(
+        ob_bot, _make_onebot_private_event(user_id=10001, message=complex_msg)
+    )
+    await plugin.handle_message(
+        ob_bot, _make_onebot_private_event(user_id=10001, message=OneBotMessage("end"))
+    )
+
+    assert tw_parser.parse.await_count == 1
+    assert any(api == "send_group_forward_msg" for api, _ in ob_api_calls)
+    tg_photos = [d for api, d in tg_calls if api == "send_photo"]
+    assert len(tg_photos) == 2
+    assert "@全体成员 复杂消息 https://x.com/u/status/321" in (tg_photos[0].get("caption") or "")
+    sent_confirmations = [str(c.args[1]) for c in ob_send.call_args_list]
+    assert sent_confirmations == ["开始记录合并转发消息，输入end结束", "已合并转发"]
+
+
+@pytest.mark.asyncio
+async def test_cross_platform_image_translation_link_and_reply_both_directions(
+    monkeypatch, tmp_path
+):
+    """验证跨平台转发下 `翻译图片 https://...` 与回复图片 `翻译图片`（QQ->TG 及 TG->QQ）：视觉模型与限速器均只调用一次且双端送达。"""
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    reply_png = make_png(18, 18, "yellow")
+
+    class StreamClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        def stream(self, method: str, url: str):
+            class _Resp:
+                status_code = 200
+
+                async def __aenter__(self_inner):
+                    return self_inner
+
+                async def __aexit__(self_inner, *args):
+                    return False
+
+                async def aiter_bytes(self_inner):
+                    yield reply_png
+
+            return _Resp()
+
+    monkeypatch.setattr(tg_core.httpx, "AsyncClient", StreamClient)
+
+    cfg = MediaParserConfig(
+        media_parser_relay_enabled=True,
+        media_parser_relay_source_user_id={10001},
+        media_parser_relay_target_group_ids={8888},
+        media_parser_telegram_relay_source_user_id={777},
+        media_parser_telegram_relay_target_group_ids={-100111},
+        media_parser_translate_enabled=True,
+        media_parser_translate_api_key="sk-test",
+        media_parser_translate_image_enabled=True,
+        media_parser_rate_limit_enabled=True,
+        media_parser_rate_limit_relay_exempt=False,
+        media_parser_rate_limit_hourly=20,
+        media_parser_rate_limit_db_path=str(tmp_path / "cross_img_trans.db"),
+        media_parser_modify_hash=False,
+    )
+    limiter = RateLimiter(cfg)
+    await limiter.setup()
+    counted_calls: list[tuple[int, int]] = []
+    orig_check = limiter.check_and_count
+
+    async def tracked_check_and_count(uid: int, req: int):
+        counted_calls.append((uid, req))
+        return await orig_check(uid, req)
+
+    monkeypatch.setattr(limiter, "check_and_count", tracked_check_and_count)
+    monkeypatch.setattr(plugin, "get_config", lambda: cfg)
+    monkeypatch.setattr(plugin, "get_limiter", lambda config: limiter)
+
+    tw_parser = SimpleNamespace(
+        parse=AsyncMock(
+            return_value=MediaInfo(
+                platform="twitter",
+                resource_id="901",
+                url="https://x.com/u/status/901",
+                title="ImgTrans",
+            )
+        ),
+        download_media=AsyncMock(
+            return_value=[
+                MediaFile(filename="1.png", data=make_png(14, 14, "red"), media_type="image"),
+                MediaFile(filename="2.png", data=make_png(16, 16, "blue"), media_type="image"),
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        plugin.LinkRouter,
+        "match",
+        lambda text: [("twitter", "901", tw_parser)] if "x.com/u/status/901" in text else [],
+    )
+    monkeypatch.setattr(
+        plugin.CardGenerator, "generate", AsyncMock(return_value=make_png(40, 40))
+    )
+    vision_mock = AsyncMock(return_value="跨端译文")
+    monkeypatch.setattr(ImageTranslationSession, "_request", vision_mock)
+
+    tg_bot, tg_calls = make_real_tg_bot(monkeypatch)
+    ob_bot = OneBotBot(SimpleNamespace(get_name=lambda: "OneBot V11"), "999")  # type: ignore[arg-type]
+    ob_calls: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        ob_bot,
+        "call_api",
+        AsyncMock(side_effect=lambda api, **kw: ob_calls.append((api, kw)) or {"message_id": 1}),
+    )
+    monkeypatch.setattr(ob_bot, "send", AsyncMock())
+    monkeypatch.setattr(plugin, "get_bots", lambda: {"999": ob_bot, tg_bot.self_id: tg_bot})
+
+    try:
+        # 1A. QQ -> QQ + TG：链接图片翻译 (`翻译图片 https://x.com/u/status/901`)
+        await plugin.handle_message(
+            ob_bot,
+            _make_onebot_private_event(
+                user_id=10001,
+                message=OneBotMessage("翻译图片 https://x.com/u/status/901"),
+            ),
+        )
+        assert vision_mock.await_count == 2  # 两张图各请求视觉模型 1 次，绝不翻倍
+        assert counted_calls == [(10001, 1)]
+        assert any(
+            "图片 1\n跨端译文" in str(kw.get("message", ""))
+            for api, kw in ob_calls
+            if api == "send_group_msg"
+        )
+        assert any(
+            "图片 1\n跨端译文" in d.get("text", "")
+            for api, d in tg_calls
+            if api == "send_message" and d.get("chat_id") == -100111
+        )
+
+        # 1B. QQ -> QQ + TG：回复图片触发 `翻译图片`
+        vision_mock.reset_mock()
+        counted_calls.clear()
+        ob_calls.clear()
+        tg_calls.clear()
+        qq_reply_ev = OneBotPrivateMessageEvent.model_validate(
+            {
+                "time": 1700000000,
+                "self_id": 999,
+                "post_type": "message",
+                "message_type": "private",
+                "sub_type": "friend",
+                "message_id": 850,
+                "user_id": 10001,
+                "message": OneBotMessage("翻译图片"),
+                "original_message": OneBotMessage("翻译图片"),
+                "raw_message": "翻译图片",
+                "font": 0,
+                "sender": {"user_id": 10001, "nickname": "QQUser"},
+                "reply": {
+                    "time": 1700000000,
+                    "message_type": "private",
+                    "message_id": 849,
+                    "real_id": 849,
+                    "sender": {"user_id": 10001},
+                    "message": OneBotMessage(OneBotMessageSegment.image(reply_png)),
+                },
+            }
+        )
+        await plugin.handle_message(ob_bot, qq_reply_ev)
+        assert vision_mock.await_count == 1
+        assert counted_calls == [(10001, 1)]
+        assert any("图片 1\n跨端译文" in str(kw.get("message", "")) for _, kw in ob_calls)
+        assert any(
+            "图片 1\n跨端译文" in d.get("text", "")
+            for api, d in tg_calls
+            if api == "send_message" and d.get("chat_id") == -100111
+        )
+
+        # 2A. TG -> TG + QQ：链接图片翻译
+        vision_mock.reset_mock()
+        counted_calls.clear()
+        ob_calls.clear()
+        tg_calls.clear()
+        await plugin.handle_message(
+            tg_bot,
+            make_tg_update_event(
+                chat_id=777,
+                chat_type="private",
+                user_id=777,
+                text="翻译图片 https://x.com/u/status/901",
+            ),
+        )
+        assert vision_mock.await_count == 2
+        assert counted_calls == [(777, 1)]
+        assert any("图片 1\n跨端译文" in str(kw.get("message", "")) for _, kw in ob_calls)
+        assert any(
+            "图片 1\n跨端译文" in d.get("text", "")
+            for api, d in tg_calls
+            if api == "send_message" and d.get("chat_id") == -100111
+        )
+
+        # 2B. TG -> TG + QQ：回复图片触发 `翻译图片`
+        vision_mock.reset_mock()
+        counted_calls.clear()
+        ob_calls.clear()
+        tg_calls.clear()
+        tg_reply_ev = make_tg_update_event(
+            chat_id=777,
+            chat_type="private",
+            user_id=777,
+            text="翻译图片",
+            reply_to_message={
+                "message_id": 600,
+                "date": 1700000000,
+                "chat": {"id": 777, "type": "private", "first_name": "Alice"},
+                "from": {"id": 777, "is_bot": False, "first_name": "Alice"},
+                "photo": [
+                    {
+                        "file_id": "tg_reply_p1",
+                        "file_unique_id": "u_rp1",
+                        "width": 100,
+                        "height": 100,
+                    }
+                ],
+            },
+        )
+        await plugin.handle_message(tg_bot, tg_reply_ev)
+        assert vision_mock.await_count == 1
+        assert counted_calls == [(777, 1)]
+        assert any("图片 1\n跨端译文" in str(kw.get("message", "")) for _, kw in ob_calls)
+        assert any(
+            "图片 1\n跨端译文" in d.get("text", "")
+            for api, d in tg_calls
+            if api == "send_message" and d.get("chat_id") == -100111
+        )
+    finally:
+        await limiter.aclose()
 
 

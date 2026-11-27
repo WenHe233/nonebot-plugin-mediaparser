@@ -1,6 +1,7 @@
 """Telegram Bot 适配器封装：富文本提取、媒体尺寸预检、相册合并投递、相册缓存、图片读取与私聊来源转发。"""
 
 import asyncio
+import base64
 import io
 import time
 import warnings
@@ -12,6 +13,15 @@ from typing import TypeGuard
 
 import httpx
 from nonebot import logger
+from nonebot.adapters.onebot.v11 import (
+    Bot as OneBotBot,
+)
+from nonebot.adapters.onebot.v11 import (
+    Message as OneBotMessage,
+)
+from nonebot.adapters.onebot.v11 import (
+    MessageSegment as OneBotMessageSegment,
+)
 from nonebot.adapters.telegram import Bot as TelegramBot
 from nonebot.adapters.telegram import Message as TelegramMessage
 from nonebot.adapters.telegram import MessageSegment as TelegramMessageSegment
@@ -36,7 +46,9 @@ from ..utils import video as video_utils
 from ..utils.images import MAX_SOURCE_BYTES
 from .delivery import DeliveryReports, DeliveryResult, deliver
 from .image_source import ImageCandidate
+from .image_translator import chunk_text
 from .media_processor import MediaProcessor
+from .relay import resolve_onebot_media_bytes
 
 TelegramChatEvent = TelegramGroupMessageEvent | TelegramPrivateMessageEvent
 TelegramSendUnit = TelegramMessage | TelegramMessageSegment
@@ -1121,7 +1133,7 @@ class TelegramRelayService:
             return False
         if not isinstance(event, TelegramPrivateMessageEvent):
             return False
-        source_user_ids = self.config.media_parser_relay_source_user_id
+        source_user_ids = self.config.media_parser_telegram_relay_source_user_id
         if not source_user_ids:
             return False
         return int(event.from_.id) in {int(uid) for uid in source_user_ids}
@@ -1129,14 +1141,14 @@ class TelegramRelayService:
     def _target_group_ids(self) -> list[int]:
         return sorted(
             int(gid)
-            for gid in self.config.media_parser_relay_target_group_ids
+            for gid in self.config.media_parser_telegram_relay_target_group_ids
             if int(gid) < 0
         )
 
     def _target_private_ids(self) -> list[int]:
         return sorted(
             int(uid)
-            for uid in self.config.media_parser_relay_target_private_ids
+            for uid in self.config.media_parser_telegram_relay_target_private_ids
             if int(uid) > 0
         )
 
@@ -1167,7 +1179,11 @@ class TelegramRelayService:
         return self._recording_messages.pop(self._record_key(user_id), [])
 
     async def build_relay_message(
-        self, bot: TelegramBot, message: TelegramMessage
+        self,
+        bot: TelegramBot,
+        message: TelegramMessage,
+        *,
+        apply_spoiler: bool | None = None,
     ) -> TelegramMessage:
         """构建待转发消息；开启 MEDIA_PARSER_MODIFY_HASH 时自动下载并修改媒体哈希。"""
         out = TelegramMessage()
@@ -1175,7 +1191,12 @@ class TelegramRelayService:
             if segment.type == "reply":
                 continue
             out.append(await self._rewrite_segment(bot, segment))
-        if self.config.media_parser_telegram_relay_spoiler:
+        use_spoiler = (
+            self.config.media_parser_telegram_relay_spoiler
+            if apply_spoiler is None
+            else apply_spoiler
+        )
+        if use_spoiler:
             return apply_telegram_spoiler_to_message(out)
         return out
 
@@ -1331,7 +1352,11 @@ class TelegramRelayService:
             )
 
     async def _broadcast_batches(
-        self, bot: TelegramBot, batches: Sequence[TelegramMessage]
+        self,
+        bot: TelegramBot,
+        batches: Sequence[TelegramMessage],
+        *,
+        report_prefix: str = "",
     ) -> DeliveryReports:
         if not batches:
             return {}
@@ -1346,7 +1371,7 @@ class TelegramRelayService:
                 batches,
                 uniquify_images=uniquify_for_group,
             )
-            reports[f"群 {group_id}"] = result
+            reports[f"{report_prefix}群 {group_id}"] = result
             self._log_result(f"group_id={group_id}", result)
             await asyncio.sleep(1)
 
@@ -1357,12 +1382,35 @@ class TelegramRelayService:
                 batches,
                 uniquify_images=False,
             )
-            reports[f"私聊 {user_id}"] = result
+            reports[f"{report_prefix}私聊 {user_id}"] = result
             self._log_result(f"user_id={user_id}", result)
         return reports
 
+    async def forward_batches(
+        self,
+        bot: TelegramBot,
+        batches: Sequence[TelegramMessage],
+        *,
+        report_prefix: str = "",
+    ) -> DeliveryReports:
+        if not batches:
+            return {}
+        effective_batches = [
+            apply_telegram_spoiler_to_message(batch)
+            if self.config.media_parser_telegram_relay_spoiler
+            else clone_telegram_message(batch)
+            for batch in batches
+        ]
+        return await self._broadcast_batches(
+            bot, effective_batches, report_prefix=report_prefix
+        )
+
     async def forward_message(
-        self, bot: TelegramBot, message: TelegramMessage
+        self,
+        bot: TelegramBot,
+        message: TelegramMessage,
+        *,
+        report_prefix: str = "",
     ) -> DeliveryReports:
         if not message:
             return {}
@@ -1371,19 +1419,38 @@ class TelegramRelayService:
             if self.config.media_parser_telegram_relay_spoiler
             else message
         )
-        return await self._broadcast_batches(bot, [outgoing])
+        return await self._broadcast_batches(bot, [outgoing], report_prefix=report_prefix)
 
     async def forward_recording(
-        self, bot: TelegramBot, messages: Sequence[TelegramMessage]
+        self,
+        bot: TelegramBot,
+        messages: Sequence[TelegramMessage],
+        *,
+        already_built: bool = False,
+        report_prefix: str = "",
     ) -> DeliveryReports:
-        relay_messages = [await self.build_relay_message(bot, msg) for msg in messages]
+        if already_built:
+            relay_messages = [
+                apply_telegram_spoiler_to_message(msg)
+                if self.config.media_parser_telegram_relay_spoiler
+                else clone_telegram_message(msg)
+                for msg in messages
+            ]
+        else:
+            relay_messages = [await self.build_relay_message(bot, msg) for msg in messages]
         relay_messages = [msg for msg in relay_messages if len(msg) > 0]
         if not relay_messages:
             return {}
-        return await self._broadcast_batches(bot, relay_messages)
+        return await self._broadcast_batches(
+            bot, relay_messages, report_prefix=report_prefix
+        )
 
     async def forward_units(
-        self, bot: TelegramBot, units: Sequence[TelegramSendUnit]
+        self,
+        bot: TelegramBot,
+        units: Sequence[TelegramSendUnit],
+        *,
+        report_prefix: str = "",
     ) -> DeliveryReports:
         effective_units = (
             apply_telegram_spoiler_to_units(units)
@@ -1393,9 +1460,222 @@ class TelegramRelayService:
         batches = batch_telegram_units(effective_units)
         if not batches:
             return {}
-        return await self._broadcast_batches(bot, batches)
+        return await self._broadcast_batches(bot, batches, report_prefix=report_prefix)
 
     async def forward_segments(
-        self, bot: TelegramBot, segments: Sequence[TelegramSendUnit]
+        self,
+        bot: TelegramBot,
+        segments: Sequence[TelegramSendUnit],
+        *,
+        report_prefix: str = "",
     ) -> DeliveryReports:
-        return await self.forward_units(bot, segments)
+        return await self.forward_units(bot, segments, report_prefix=report_prefix)
+
+
+async def _extract_onebot_segment_bytes(
+    bot: OneBotBot | object,
+    segment: OneBotMessageSegment,
+    config: MediaParserConfig,
+) -> tuple[bytes | None, bool]:
+    """从 OneBot 媒体消息段提取原始字节，返回 (bytes | None, was_inline_bytes)。"""
+
+    async def _download_url(url: str) -> bytes | None:
+        async with httpx.AsyncClient(
+            timeout=config.media_parser_timeout,
+            proxy=config.media_parser_proxy if config.media_parser_proxy else None,
+        ) as client:
+            resp = await client.get(url)
+            if resp.status_code == 200 and resp.content:
+                return resp.content
+        return None
+
+    return await resolve_onebot_media_bytes(bot, segment, download_fn=_download_url)
+
+
+async def convert_onebot_message_for_telegram_relay(
+    onebot_bot: OneBotBot | object,
+    message: OneBotMessage,
+    config: MediaParserConfig,
+    *,
+    already_rewritten: bool = False,
+    start_index: int = 0,
+) -> list[TelegramMessage]:
+    """
+    将 OneBot 消息转换为待投递的 TelegramMessage 批次列表：
+    - 提取 text 与 at（@qq / @全体成员）拼合为纯文本
+    - 提取 image / video / record 字节（若已被 build_relay_message 改写为 base64:// 则直接解码复用）
+    - 单媒体 + <=1024 字文本合并为带 caption 的单条消息；2..10 图/视频合并为相册并将 caption 挂在首项
+    """
+    text_parts: list[str] = []
+    media_units: list[TelegramMessageSegment] = []
+    idx = start_index
+
+    for segment in message:
+        if segment.type == "text":
+            txt = segment.data.get("text", "")
+            if txt:
+                text_parts.append(str(txt))
+        elif segment.type == "at":
+            qq = segment.data.get("qq", "")
+            if qq:
+                text_parts.append("@全体成员" if str(qq) == "all" else f"@{qq}")
+        elif segment.type in {"image", "video", "record"}:
+            raw_bytes, was_inline = await _extract_onebot_segment_bytes(
+                onebot_bot, segment, config
+            )
+            if not raw_bytes:
+                continue
+            need_modify_hash = config.media_parser_modify_hash and not (
+                already_rewritten and was_inline
+            )
+            idx += 1
+            if segment.type == "image":
+                if need_modify_hash:
+                    raw_bytes = MediaProcessor.modify_hash_for_image(raw_bytes)
+                if raw_bytes.startswith((b"GIF87a", b"GIF89a")):
+                    media_units.append(File.animation((f"relay_ob_{idx}.gif", raw_bytes)))
+                else:
+                    media_units.append(build_telegram_image_segment(raw_bytes, index=idx))
+            elif segment.type == "video":
+                if need_modify_hash:
+                    raw_bytes = MediaProcessor.modify_hash(raw_bytes)
+                media_units.append(File.video((f"relay_ob_{idx}.mp4", raw_bytes)))
+            elif segment.type == "record":
+                if need_modify_hash:
+                    raw_bytes = MediaProcessor.modify_hash(raw_bytes)
+                media_units.append(File.voice((f"relay_ob_{idx}.ogg", raw_bytes)))
+
+    full_text = "".join(text_parts).strip()
+    if not media_units:
+        if not full_text:
+            return []
+        return [TelegramMessage([Entity.text(chunk)]) for chunk in chunk_text(full_text)]
+
+    media_batches = batch_telegram_units(media_units)
+    if not full_text:
+        return media_batches
+
+    if len(full_text) <= TELEGRAM_CAPTION_MAX_LENGTH and media_batches:
+        first = media_batches[0]
+        media_batches[0] = TelegramMessage([*first, Entity.text(full_text)])
+        return media_batches
+
+    text_batches = [TelegramMessage([Entity.text(chunk)]) for chunk in chunk_text(full_text)]
+    return [*text_batches, *media_batches]
+
+
+async def convert_telegram_message_for_onebot_relay(
+    tg_bot: TelegramBot,
+    message: TelegramMessage,
+    config: MediaParserConfig,
+    *,
+    already_rewritten: bool = False,
+) -> list[OneBotMessage]:
+    """
+    将 Telegram 消息转换为待投递的 OneBot Message 列表：
+    - 提取 Entity 文本（若含隐藏 URL 的 text_link 则保留 `text (url)`）
+    - 提取 photo / animation / video / voice / audio / document 字节（若已被改写为内联字节则直接复用）
+    - 文本与图片合并进同一条 OneBot Message；视频与语音独立成条发送
+    """
+    text_parts: list[str] = []
+    image_segments: list[OneBotMessageSegment] = []
+    standalone_media: list[OneBotMessage] = []
+
+    for segment in message:
+        if segment.type == "reply":
+            continue
+        if isinstance(segment, Entity):
+            txt = str(segment.data.get("text", ""))
+            if segment.type == "text_link":
+                raw_url = segment.data.get("url")
+                url = raw_url.strip() if isinstance(raw_url, str) else ""
+                if url and url not in txt:
+                    txt = f"{txt} ({url})" if txt else url
+            if txt:
+                text_parts.append(txt)
+            continue
+
+        if not isinstance(segment, File) or segment.type not in {
+            "photo",
+            "animation",
+            "video",
+            "voice",
+            "audio",
+            "document",
+        }:
+            continue
+
+        raw_bytes: bytes | None = None
+        was_inline = False
+        file_val = segment.data.get("file")
+        if isinstance(file_val, bytes):
+            raw_bytes = file_val
+            was_inline = True
+        elif isinstance(file_val, tuple) and len(file_val) == 2 and isinstance(file_val[1], bytes):
+            raw_bytes = file_val[1]
+            was_inline = True
+        elif isinstance(file_val, str) and file_val.strip():
+            try:
+                raw_bytes, _ = await download_telegram_file(
+                    tg_bot,
+                    file_val.strip(),
+                    config,
+                    max_bytes=None,
+                )
+            except Exception as exc:
+                logger.warning(
+                    f"[CrossRelay] 下载 Telegram 媒体转 OneBot 失败: "
+                    f"type={segment.type}, error={type(exc).__name__}"
+                )
+                continue
+
+        if not raw_bytes:
+            continue
+
+        need_modify_hash = config.media_parser_modify_hash and not (
+            already_rewritten and was_inline
+        )
+
+        if segment.type == "photo":
+            if need_modify_hash:
+                raw_bytes = MediaProcessor.modify_hash_for_image(raw_bytes)
+            image_segments.append(OneBotMessageSegment.image(raw_bytes))
+        elif segment.type == "animation":
+            if raw_bytes.startswith((b"GIF87a", b"GIF89a")):
+                if need_modify_hash:
+                    raw_bytes = MediaProcessor.modify_hash_for_image(raw_bytes)
+                image_segments.append(OneBotMessageSegment.image(raw_bytes))
+            else:
+                if need_modify_hash:
+                    raw_bytes = MediaProcessor.modify_hash(raw_bytes)
+                b64 = base64.b64encode(raw_bytes).decode()
+                standalone_media.append(
+                    OneBotMessage(OneBotMessageSegment.video(f"base64://{b64}"))
+                )
+        elif segment.type == "document":
+            if _looks_like_image_bytes(raw_bytes):
+                if need_modify_hash:
+                    raw_bytes = MediaProcessor.modify_hash_for_image(raw_bytes)
+                image_segments.append(OneBotMessageSegment.image(raw_bytes))
+        elif segment.type == "video":
+            if need_modify_hash:
+                raw_bytes = MediaProcessor.modify_hash(raw_bytes)
+            b64 = base64.b64encode(raw_bytes).decode()
+            standalone_media.append(OneBotMessage(OneBotMessageSegment.video(f"base64://{b64}")))
+        elif segment.type in {"voice", "audio"}:
+            if need_modify_hash:
+                raw_bytes = MediaProcessor.modify_hash(raw_bytes)
+            b64 = base64.b64encode(raw_bytes).decode()
+            standalone_media.append(OneBotMessage(OneBotMessageSegment.record(f"base64://{b64}")))
+
+    out: list[OneBotMessage] = []
+    full_text = "".join(text_parts).strip()
+    if full_text or image_segments:
+        combined = OneBotMessage()
+        if full_text:
+            combined.append(OneBotMessageSegment.text(full_text))
+        for img_seg in image_segments:
+            combined.append(img_seg)
+        out.append(combined)
+    out.extend(standalone_media)
+    return out

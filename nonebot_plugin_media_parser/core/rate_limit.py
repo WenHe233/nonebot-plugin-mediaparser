@@ -88,11 +88,24 @@ class RateLimiter:
             )
             conn.commit()
 
-    def is_exempt(self, user_id: int, group_id: int | None) -> bool:
+    def is_exempt(
+        self, user_id: int, group_id: int | None, platform: str = "onebot"
+    ) -> bool:
         """只检查豁免名单，不检查 enabled 总开关（总开关由调用方判断）"""
-        if int(user_id) in {int(u) for u in self.config.media_parser_rate_limit_exempt_users}:
+        uid = int(user_id)
+        gid = int(group_id) if group_id is not None else None
+
+        if platform == "telegram":
+            if uid in {int(u) for u in self.config.media_parser_telegram_rate_limit_exempt_users}:
+                return True
+            if gid is not None and gid in {
+                int(g) for g in self.config.media_parser_telegram_rate_limit_exempt_groups
+            }:
+                return True
+
+        if uid in {int(u) for u in self.config.media_parser_rate_limit_exempt_users}:
             return True
-        if group_id is not None and int(group_id) in {
+        if gid is not None and gid in {
             int(g) for g in self.config.media_parser_rate_limit_exempt_groups
         }:
             return True

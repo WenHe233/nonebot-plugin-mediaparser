@@ -17,8 +17,8 @@
 - 🧩 **推特横向拼图**：链接附带“横向拼图”，卡片完整横排，并额外发送无缝拼接图
 - 📦 **合并转发与相册聚合**：OneBot 支持合并转发防刷屏（含超时保护）；Telegram 自动将多图/视频聚合为原生相册（`sendMediaGroup`），超限图片自动无损转为原文件发送
 - 🫣 **Telegram 防剧透遮罩（Spoiler）**：提供普通会话（`MEDIA_PARSER_TELEGRAM_SPOILER`）与私聊来源转发（`MEDIA_PARSER_TELEGRAM_RELAY_SPOILER`）两项独立开关，可同时为图片、视频、动图以及文本/标题添加原生模糊遮罩
-- 📨 **私聊来源转发**：支持指定来源 QQ 或 Telegram 账号（实时转发与 `合并转发`…`end` 录制模式），转发到指定群聊/私聊，媒体自动改 hash
-- 🚦 **速率限制**：用户级滑动窗口配额（小时/日）+ 单条消息链接数上限 + 群/用户豁免名单 + SQLite 持久化；超额提示模板可定制
+- 📨 **双端独立与跨平台私聊转发（Cross-Platform Relay）**：QQ 与 Telegram 分别拥有独立的群黑白名单、转发来源/目标及限速豁免配置；双端同时在线时，QQ 私聊触发转发（含实时转发与 `合并转发`…`end` 录制模式）可同时同步到 QQ 群/私聊与 Telegram 群/私聊（反之亦然），且链接与图片翻译仅执行一次
+- 🚦 **速率限制**：用户级滑动窗口配额（小时/日）+ 单条消息链接数上限 + QQ/Telegram 独立群与用户豁免名单 + SQLite 持久化；超额提示模板可定制
 - 🔒 **防屏蔽处理**：自动修改文件哈希，降低屏蔽风险
 - ⚙️ **灵活配置**：支持模块开关、黑白名单、GIF 转换开关等
 - 🧩 **高可扩展性**：统一解析器接口，添加新平台仅需 4 步
@@ -121,14 +121,14 @@ TELEGRAM_PROXY=http://127.0.0.1:7890
 TELEGRAM_WEBHOOK_URL=
 ```
 
-### 3. 支持的会话与群组 ID 规则
+### 3. 支持的会话与专属 `MEDIA_PARSER_TELEGRAM_*` 配置
 
 - **支持会话类型**：私聊（Private）、普通群组（Group）、超级群组（Supergroup）以及开启话题的超级群组（Forum Topic，自动识别并携带 `message_thread_id` 回复至对应话题）。同时支持提取富文本超链接（`text_link`）中的隐藏 URL。
-- **负数群组 `chat_id` 配置**：Telegram 群组与超级群组的 `chat_id` 为**负整数**（例如 `-1001234567890`）。在以下配置项中直接填入负数整数即可生效：
-  - `MEDIA_PARSER_GROUP_LIST=[-1001234567890]`（群组黑白名单）
-  - `MEDIA_PARSER_RATE_LIMIT_EXEMPT_GROUPS=[-1001234567890]`（速率限制豁免群组）
-  - `MEDIA_PARSER_RELAY_TARGET_GROUP_IDS=[-1001234567890]`（私聊来源转发目标群组）
-- **双端共存互不干扰**：同一实例同时接入 QQ（正数群号）与 Telegram（负数 `chat_id`）时，群权限匹配与私聊转发会自动按正负群号分流，互不影响。
+- **Telegram 独立配置项（与 QQ 配置完全解耦）**：Telegram 群组与超级群组的 `chat_id` 为**负整数**（例如 `-1001234567890`），私聊用户 ID 为**正整数**：
+  - `MEDIA_PARSER_TELEGRAM_GROUP_MODE` / `MEDIA_PARSER_TELEGRAM_GROUP_LIST=[-1001234567890]`（Telegram 专属群组黑白名单，独立于 QQ 的 `MEDIA_PARSER_GROUP_MODE` / `MEDIA_PARSER_GROUP_LIST`）
+  - `MEDIA_PARSER_TELEGRAM_RATE_LIMIT_EXEMPT_USERS=[123456789]` / `MEDIA_PARSER_TELEGRAM_RATE_LIMIT_EXEMPT_GROUPS=[-1001234567890]`（Telegram 专属限速豁免用户与群组）
+  - `MEDIA_PARSER_TELEGRAM_RELAY_SOURCE_USER_ID=[123456789]`（允许触发 Telegram 私聊来源转发的用户 ID）
+  - `MEDIA_PARSER_TELEGRAM_RELAY_TARGET_GROUP_IDS=[-1001234567890]` / `MEDIA_PARSER_TELEGRAM_RELAY_TARGET_PRIVATE_IDS=[987654321]`（Telegram 转发目标群组与目标私聊 ID，与 QQ 目标列表彻底分离）
 
 ### 4. Telegram 原生消息与媒体特性
 
@@ -136,12 +136,13 @@ TELEGRAM_WEBHOOK_URL=
 - **超限图片无损转文件（`Document` 自动降级）**：当预览卡片（如超长 Twitter 引用/回复链、NGA 长帖、横向拼图）或高清原图超出 Telegram Photo 限制（体积 `> 10 MiB`、`宽 + 高 > 10000` 或长宽比 `> 20`）时，自动降级为无损 `Document` 原文件发送，避免压缩糊图或 `PHOTO_INVALID_DIMENSIONS` 发送失败。
 - **动图内联播放（`Animation`）**：GIF 以及转换后的 Twitter 动图 / Pixiv Ugoira 均以 `Animation` 发送并支持聊天内自动循环播放；若关闭 `MEDIA_PARSER_CONVERT_TO_GIF` 或转换失败，直接以无损 MP4 `Animation` 发送。
 - **图片与相册翻译（`翻译图片`）**：支持在发送图片、原图文件（`Document`）或多图相册时附带 `翻译图片`，也支持回复单张图片或相册中的任意一张图片发送 `翻译图片`（自动还原并按序翻译整组相册图片）。
-- **Telegram 私聊来源转发（Relay）**：在 `MEDIA_PARSER_RELAY_SOURCE_USER_ID` 中填入来源 Telegram 用户的数字 ID 后：
-  - **实时转发**：来源私聊发送的普通消息（含文本、图片、视频、动图、语音、音频、文件）会自动转发至目标群组（负数 `chat_id`）与目标私聊（正数 `chat_id`），命中链接或图片翻译时一并附带解析结果。
-  - **合并录制模式**：在私聊发送 `合并转发` 进入录制状态，连续发送多条消息后发送 `end`，即可将录制期间的消息与解析结果按序批量投递至所有目标会话（支持 `MEDIA_PARSER_MODIFY_HASH` 与 `MEDIA_PARSER_RELAY_UNIQUE_IMAGE`）。
+- **Telegram 私聊转发与 QQ 双向跨平台同步（Relay）**：开启 `MEDIA_PARSER_RELAY_ENABLED=true` 后：
+  - **单端与双端跨平台桥接**：在双适配器同时在线的实例中，从 QQ 私聊（匹配 `MEDIA_PARSER_RELAY_SOURCE_USER_ID`）触发转发时，会自动同步投递至已配置的 QQ 目标（`MEDIA_PARSER_RELAY_TARGET_*`）**以及** Telegram 目标（`MEDIA_PARSER_TELEGRAM_RELAY_TARGET_*`，支持仅配置 Telegram 目标实现 QQ → Telegram 桥接）；反之从 Telegram 私聊（匹配 `MEDIA_PARSER_TELEGRAM_RELAY_SOURCE_USER_ID`）触发转发时，也会同时同步至 Telegram 目标与 QQ 目标。
+  - **单次解析复用**：跨平台同步转发时，消息中的链接解析、卡片渲染、媒体下载与 `翻译图片` 均**仅调用一次**，随后分别生成 OneBot 消息段与 Telegram 原生相册/卡片投递至两端目标；异常反馈会自动带 `TG群`/`TG私聊` 或 `QQ群`/`QQ私聊` 前缀汇总回发给触发者。
+  - **实时转发与合并录制模式**：支持普通消息实时转发，以及发送 `合并转发` 进入录制状态、连续发送多条消息后发送 `end` 按序批量投递至双端所有目标会话（均支持 `MEDIA_PARSER_MODIFY_HASH` 与 `MEDIA_PARSER_RELAY_UNIQUE_IMAGE`）。
 - **防剧透模糊遮罩（Spoiler 独立双开关）**：
   - `MEDIA_PARSER_TELEGRAM_SPOILER`（默认 `false`）：仅作用于普通 Telegram 会话（群聊、超级群、Forum Topic 话题群、非 Relay 私聊）的链接解析与 `翻译图片` 输出。
-  - `MEDIA_PARSER_TELEGRAM_RELAY_SPOILER`（默认 `false`）：仅作用于 Telegram 私聊来源转发向目标群组/私聊投递的内容（实时转发原消息、`合并转发`…`end` 录制消息，以及附带的链接解析与图片翻译结果）；即使关闭此开关，来源消息自身已带的媒体/文本遮罩也会原样保留。
+  - `MEDIA_PARSER_TELEGRAM_RELAY_SPOILER`（默认 `false`）：作用于所有投递至 Telegram Relay 目标会话的内容（含 Telegram 私聊触发及 QQ 私聊跨平台同步至 Telegram 的原消息、`合并转发`…`end` 录制消息、附带链接解析与图片翻译结果）；即使关闭此开关，来源消息自身已带的媒体/文本遮罩也会原样保留。
   - 开启对应开关后，所有 `Photo`（预览卡片、原图、横向拼图）、`Video`、`Animation`（GIF/MP4）及相册分项均附加媒体遮罩（`has_spoiler=true`，超限自动降级的无损 `Document` 文件保持原样发送），独立文本与媒体标题（如画廊标题、功能提示、`翻译图片` 译文及转发消息文本，含自动展开保留的 `text_link` 隐藏链接）均附加 `Spoiler` 文本遮罩；回发给触发者的录制状态、速率限制与异常汇总提示保持明文以便直接阅读。
 
 ### 字体与正文渲染
@@ -183,11 +184,13 @@ MEDIA_PARSER_NGA_ENABLED=true
 MEDIA_PARSER_JM_ENABLED=false
 MEDIA_PARSER_MAGNET_ENABLED=true
 
-# 群组控制（whitelist / blacklist；Telegram 群组使用负数 chat_id，如 -1001234567890）
+# 群组控制（QQ 与 Telegram 独立配置；Telegram 群组使用负数 chat_id，如 -1001234567890）
 MEDIA_PARSER_GROUP_MODE=blacklist
 MEDIA_PARSER_GROUP_LIST=[]
+MEDIA_PARSER_TELEGRAM_GROUP_MODE=blacklist
+MEDIA_PARSER_TELEGRAM_GROUP_LIST=[]
 
-# 功能开关
+# 功能开关与跨平台私聊转发
 MEDIA_PARSER_SEND_CARD=true
 MEDIA_PARSER_SEND_MEDIA=true
 MEDIA_PARSER_MODIFY_HASH=true
@@ -198,6 +201,9 @@ MEDIA_PARSER_RELAY_ENABLED=false
 MEDIA_PARSER_RELAY_SOURCE_USER_ID=[]
 MEDIA_PARSER_RELAY_TARGET_GROUP_IDS=[]
 MEDIA_PARSER_RELAY_TARGET_PRIVATE_IDS=[]
+MEDIA_PARSER_TELEGRAM_RELAY_SOURCE_USER_ID=[]
+MEDIA_PARSER_TELEGRAM_RELAY_TARGET_GROUP_IDS=[]
+MEDIA_PARSER_TELEGRAM_RELAY_TARGET_PRIVATE_IDS=[]
 MEDIA_PARSER_RELAY_UNIQUE_IMAGE=false
 MEDIA_PARSER_TELEGRAM_RELAY_SPOILER=false
 
@@ -241,13 +247,15 @@ MEDIA_PARSER_MAGNET_API_BASE=https://whatslink.info/api/v1/link
 MEDIA_PARSER_MAGNET_MAX_SCREENSHOTS=6
 MEDIA_PARSER_MAGNET_GRID_MAX_WIDTH=1600
 
-# 速率限制（Telegram 豁免群同样支持负数 chat_id）
+# 速率限制（支持 QQ 与 Telegram 独立豁免用户名单与群名单）
 MEDIA_PARSER_RATE_LIMIT_ENABLED=true
 MEDIA_PARSER_RATE_LIMIT_HOURLY=8
 MEDIA_PARSER_RATE_LIMIT_DAILY=30
 MEDIA_PARSER_RATE_LIMIT_PER_MESSAGE=3
 MEDIA_PARSER_RATE_LIMIT_EXEMPT_USERS=[]
 MEDIA_PARSER_RATE_LIMIT_EXEMPT_GROUPS=[]
+MEDIA_PARSER_TELEGRAM_RATE_LIMIT_EXEMPT_USERS=[]
+MEDIA_PARSER_TELEGRAM_RATE_LIMIT_EXEMPT_GROUPS=[]
 MEDIA_PARSER_RATE_LIMIT_RELAY_EXEMPT=true
 MEDIA_PARSER_RATE_LIMIT_DB_PATH=./data/media_parser/rate_limit.db
 MEDIA_PARSER_RATE_LIMIT_HOURLY_MSG="@{user} 已达每小时解析上限 {limit} 次，{reset_in} 后可继续。"
@@ -330,13 +338,14 @@ MEDIA_PARSER_TRANSLATE_IMAGE_MODEL=deepseek-flash
 不带关键词时保留原有网格布局；单图、混合视频、动图或原图下载不完整时会提示，并保留正常解析结果。
 组合“翻译图片”时翻译各张原图，额外生成的拼图不会再次计入本次翻译。
 
-### 私聊来源转发
+### 私聊来源转发与跨平台同步
 
 - **启用转发**：`MEDIA_PARSER_RELAY_ENABLED=true`
-- **来源账号**：`MEDIA_PARSER_RELAY_SOURCE_USER_ID=[123456789,987654321]`（支持 QQ 号与 Telegram 用户数字 ID）
-- **目标列表**：`MEDIA_PARSER_RELAY_TARGET_GROUP_IDS=[111111,-1001234567890]`（正数为 QQ 群，负数为 Telegram 群）、`MEDIA_PARSER_RELAY_TARGET_PRIVATE_IDS=[333333]`
+- **QQ 来源与目标**：`MEDIA_PARSER_RELAY_SOURCE_USER_ID=[123456789]`、`MEDIA_PARSER_RELAY_TARGET_GROUP_IDS=[111111]`、`MEDIA_PARSER_RELAY_TARGET_PRIVATE_IDS=[333333]`
+- **Telegram 来源与目标**：`MEDIA_PARSER_TELEGRAM_RELAY_SOURCE_USER_ID=[987654321]`、`MEDIA_PARSER_TELEGRAM_RELAY_TARGET_GROUP_IDS=[-1001234567890]`（负数 `chat_id`）、`MEDIA_PARSER_TELEGRAM_RELAY_TARGET_PRIVATE_IDS=[888888]`（正数 `user_id`）
+- **双向跨平台同步**：当同一实例同时连接 OneBot（QQ）与 Telegram Bot 时，QQ 私聊触发转发会自动同步投递到已配置的 QQ 目标与 Telegram 目标（也可仅配置 Telegram 目标实现 QQ → Telegram 转发），Telegram 私聊触发转发同样会自动同步投递到 Telegram 目标与 QQ 目标；跨平台转发期间链接与 `翻译图片` **仅解析一次**
 - **转发规则**：来源私聊消息若命中可解析链接或图片翻译，则转发原消息并附带解析结果；若未命中则直接转发原消息。支持普通消息实时转发，以及发送 `合并转发` 开始录制、发送 `end` 批量转发的录制模式
-- **媒体处理**：原消息中图片/视频/动图/语音/音频/文件会按配置先改 hash 再转发（开启 `MEDIA_PARSER_RELAY_UNIQUE_IMAGE=true` 时多群图片各自注入不同随机字节；Telegram 下开启 `MEDIA_PARSER_TELEGRAM_RELAY_SPOILER=true` 可为转发媒体与文本统一附加防剧透遮罩）
+- **媒体处理**：原消息中图片/视频/动图/语音/音频/文件会按配置先改 hash 再转发（开启 `MEDIA_PARSER_RELAY_UNIQUE_IMAGE=true` 时多群图片各自注入不同随机字节；Telegram 目标开启 `MEDIA_PARSER_TELEGRAM_RELAY_SPOILER=true` 可为转发媒体与文本统一附加防剧透遮罩）
 
 发送失败或部分目标失败时，会向来源会话返回提示。超时或连接中断表示发送结果未知，
 不会自动重试或拆成逐条补发，以免重复发送；明确失败时按配置执行重试。
@@ -348,7 +357,7 @@ MEDIA_PARSER_TRANSLATE_IMAGE_MODEL=deepseek-flash
 - **计数语义**：按链接计数；同一消息内 `(平台, 资源ID)` 去重；全局按用户（跨群累加）；所有平台合并；滑动窗口（最近 1h / 24h）
 - **平台开关**：禁用平台不占用单条消息上限和用户配额；已启用平台在开始解析时计数，解析失败仍计数
 - **三类上限**：每小时 (`HOURLY`)、每日 (`DAILY`)、单条消息链接数 (`PER_MESSAGE`)。任一值设为 `0` 表示该类不限制
-- **豁免**：`EXEMPT_USERS` 或 `EXEMPT_GROUPS` **任一命中即豁免**全部三类上限
+- **豁免**：`RATE_LIMIT_EXEMPT_USERS` / `RATE_LIMIT_EXEMPT_GROUPS`（或 Telegram 会话下的 `TELEGRAM_RATE_LIMIT_EXEMPT_USERS` / `TELEGRAM_RATE_LIMIT_EXEMPT_GROUPS`）**任一命中即豁免**全部三类上限
 - **Relay 路径**：`RATE_LIMIT_RELAY_EXEMPT=true`（默认）使来源私聊转发路径不受速率限制
 - **持久化**：SQLite，默认 `./data/media_parser/rate_limit.db`，自动建表/清理；DB 故障时 fail-open 放行
 - **超额提示**：三类上限分别可定制模板，可用变量：`{user}` 用户昵称、`{user_id}` 用户 ID（QQ 或 Telegram ID）、`{limit}` 上限值、`{used}` 当前已用、`{reset_in}` 距离 +1 的剩余时间（人类可读）、`{dropped}` 本次被丢弃的链接数。未知变量会保留原样，OneBot 下可在模板中写 `[CQ:at,qq={user_id}]` 进行真实 @提及

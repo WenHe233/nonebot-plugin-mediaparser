@@ -52,23 +52,33 @@ class PermissionChecker:
         if isinstance(event, (OneBotPrivateMessageEvent, TelegramPrivateMessageEvent)):
             return True
 
+        is_telegram = False
         if isinstance(event, (TelegramGroupMessageEvent, TelegramForumTopicMessageEvent)):
             group_id = int(event.chat.id)
+            is_telegram = True
         elif hasattr(event, "group_id"):
             group_id = int(event.group_id)
         elif hasattr(event, "chat") and hasattr(event.chat, "id"):
             if getattr(event.chat, "type", None) == "private":
                 return True
             group_id = int(event.chat.id)
+            is_telegram = True
         else:
             return False
 
-        if self.config.media_parser_group_mode == "whitelist":
+        if is_telegram:
+            mode = self.config.media_parser_telegram_group_mode
+            group_list = {int(g) for g in self.config.media_parser_telegram_group_list}
+        else:
+            mode = self.config.media_parser_group_mode
+            group_list = {int(g) for g in self.config.media_parser_group_list}
+
+        if mode == "whitelist":
             # 白名单模式：只有在列表中的群才允许
-            return group_id in self.config.media_parser_group_list
+            return group_id in group_list
         else:
             # 黑名单模式：不在列表中的群才允许
-            return group_id not in self.config.media_parser_group_list
+            return group_id not in group_list
 
     def check_platform(self, platform: str) -> bool:
         """

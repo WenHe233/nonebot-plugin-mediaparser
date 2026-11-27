@@ -10,6 +10,7 @@ import re
 from dataclasses import dataclass, field
 
 import httpx
+import nonebot
 from nonebot import get_driver, logger, on_message
 from nonebot.adapters.onebot.v11 import (
     Bot,
@@ -20,6 +21,9 @@ from nonebot.adapters.onebot.v11 import (
 )
 from nonebot.adapters.telegram import Bot as TelegramBot
 from nonebot.adapters.telegram import Message as TelegramMessage
+from nonebot.adapters.telegram.event import (
+    ForumTopicMessageEvent as TelegramForumTopicMessageEvent,
+)
 from nonebot.adapters.telegram.event import (
     GroupMessageEvent as TelegramGroupMessageEvent,
 )
@@ -49,6 +53,8 @@ from .core.telegram import (
     TelegramSendUnit,
     apply_telegram_spoiler_to_units,
     build_telegram_image_segment,
+    convert_onebot_message_for_telegram_relay,
+    convert_telegram_message_for_onebot_relay,
     dispatch_telegram_units,
     extract_telegram_text,
     is_telegram_event,
@@ -84,6 +90,22 @@ async def _init_rate_limiter() -> None:
     await get_limiter(get_config()).setup()
 
 
+def get_bots() -> dict[str, object]:
+    """安全获取当前已连接的全部 Bot 实例（兼容单元测试未挂载 Bot 场景）。"""
+    try:
+        return dict(nonebot.get_bots())
+    except Exception:
+        return {}
+
+
+def _get_connected_telegram_bots() -> list[TelegramBot]:
+    return [b for b in get_bots().values() if isinstance(b, TelegramBot)]
+
+
+def _get_connected_onebot_bots() -> list[Bot]:
+    return [b for b in get_bots().values() if isinstance(b, Bot)]
+
+
 async def filter_and_count_matches(
     text: str,
     user_id: int,
@@ -91,6 +113,8 @@ async def filter_and_count_matches(
     user_nickname: str,
     config: MediaParserConfig,
     apply_rate_limit: bool,
+    *,
+    adapter: str = "onebot",
 ) -> tuple[list[tuple[str, str, object]], list[str]]:
     """
     匹配链接 → 筛选已启用平台 → 去重 → 单条上限 → 用户配额。
@@ -124,7 +148,12 @@ async def filter_and_count_matches(
         return deduped, notices
 
     limiter = get_limiter(config)
-    if limiter.is_exempt(user_id, group_id):
+    exempt = (
+        limiter.is_exempt(user_id, group_id, "telegram")
+        if adapter == "telegram"
+        else limiter.is_exempt(user_id, group_id)
+    )
+    if exempt:
         return deduped, notices
 
     # 2. 单条消息链接数上限
@@ -332,12 +361,19 @@ async def _check_image_translation_rate_limit(
     group_id: int | None,
     user_nickname: str,
     apply_rate_limit: bool,
+    *,
+    adapter: str = "onebot",
 ) -> str | None:
     """检查图片翻译触发配额；若被限速则返回格式化提示文本，放行返回 None。"""
     if not apply_rate_limit or not config.media_parser_rate_limit_enabled:
         return None
     limiter = get_limiter(config)
-    if limiter.is_exempt(user_id, group_id):
+    exempt = (
+        limiter.is_exempt(user_id, group_id, "telegram")
+        if adapter == "telegram"
+        else limiter.is_exempt(user_id, group_id)
+    )
+    if exempt:
         return None
     result = await limiter.check_and_count(user_id, 1)
     if result.allowed:
@@ -411,6 +447,7 @@ async def build_telegram_image_translation_units(
         group_id=group_id,
         user_nickname=user_nickname,
         apply_rate_limit=apply_rate_limit,
+        adapter="telegram",
     )
     if notice is not None:
         return [TelegramEntity.text(chunk) for chunk in chunk_text(notice)]
@@ -433,14 +470,18 @@ async def build_telegram_image_translation_units(
 
 
 @dataclass
-class _ParsedMatchPayload:
+class _ParsedBundle:
+    platform: str = ""
+    resource_id: str = ""
     card_image: bytes | None = None
     title_text: str | None = None
-    files_to_send: list[MediaFile] = field(default_factory=list)
-    media_files_for_translation: list[MediaFile] = field(default_factory=list)
+    media_files: list[MediaFile] = field(default_factory=list)
+    stitched_image: bytes | None = None
     feature_notices: list[str] = field(default_factory=list)
-    image_session: ImageTranslationSession | None = None
-    need_image_translation: bool = False
+    image_translation_texts: list[str] = field(default_factory=list)
+
+
+_ParsedMatchPayload = _ParsedBundle
 
 
 async def _parse_match_payload(
@@ -455,7 +496,7 @@ async def _parse_match_payload(
     need_image_translation: bool = False,
     stitch_images: bool = False,
     image_session: ImageTranslationSession | None = None,
-) -> _ParsedMatchPayload | None:
+) -> _ParsedBundle | None:
     if not permission_checker.check_platform(platform):
         logger.debug(
             f"[MediaParser] 平台未启用，跳过: platform={platform}, "
@@ -556,15 +597,109 @@ async def _parse_match_payload(
                 )
             )
 
-    return _ParsedMatchPayload(
+    image_translation_texts: list[str] = []
+    if need_image_translation and image_session is not None:
+        image_translation_texts = await image_session.translate_files_as_texts(media_files)
+
+    return _ParsedBundle(
+        platform=platform,
+        resource_id=resource_id,
         card_image=card_image,
         title_text=title_text,
-        files_to_send=files_to_send,
-        media_files_for_translation=media_files,
+        media_files=files_to_send,
+        stitched_image=stitched_image,
         feature_notices=feature_notices,
-        image_session=image_session,
-        need_image_translation=need_image_translation,
+        image_translation_texts=image_translation_texts,
     )
+
+
+async def _materialize_telegram_units(
+    bundle: _ParsedBundle,
+    config: MediaParserConfig,
+    *,
+    start_index: int = 0,
+    spoiler: bool = False,
+) -> list[TelegramSendUnit]:
+    units: list[TelegramSendUnit] = []
+    idx = start_index
+    title_consumed = False
+
+    if bundle.card_image is not None:
+        card_seg = build_telegram_image_segment(bundle.card_image, index=idx, spoiler=spoiler)
+        idx += 1
+        if bundle.title_text and len(bundle.title_text) <= TELEGRAM_CAPTION_MAX_LENGTH:
+            units.append(TelegramMessage([card_seg, TelegramEntity.text(bundle.title_text)]))
+            title_consumed = True
+        else:
+            units.append(TelegramMessage([card_seg]))
+
+    if bundle.title_text and not title_consumed:
+        for chunk in chunk_text(bundle.title_text):
+            units.append(TelegramEntity.text(chunk))
+
+    for file in bundle.media_files:
+        idx += 1
+        try:
+            seg = await process_telegram_media_file(file, config, index=idx, spoiler=spoiler)
+            if seg is not None:
+                units.append(seg)
+        except Exception:
+            logger.exception(
+                f"[Telegram] 媒体处理失败: platform={bundle.platform}, "
+                f"resource={_safe_resource_id(bundle.platform, bundle.resource_id)}, stage=media"
+            )
+
+    for notice in bundle.feature_notices:
+        for chunk in chunk_text(notice):
+            units.append(TelegramEntity.text(chunk))
+
+    for text in bundle.image_translation_texts:
+        units.append(TelegramEntity.text(text))
+
+    if not units:
+        logger.warning(
+            f"[Telegram] 无可发送消息: platform={bundle.platform}, "
+            f"resource={_safe_resource_id(bundle.platform, bundle.resource_id)}"
+        )
+        return []
+
+    return apply_telegram_spoiler_to_units(units) if spoiler else units
+
+
+async def _materialize_onebot_segments(
+    bundle: _ParsedBundle,
+    config: MediaParserConfig,
+) -> list[MessageSegment]:
+    messages_to_send: list[MessageSegment] = []
+    if bundle.card_image is not None:
+        messages_to_send.append(MessageSegment.image(bundle.card_image))
+
+    if bundle.title_text:
+        messages_to_send.append(MessageSegment.text(bundle.title_text))
+
+    for file in bundle.media_files:
+        try:
+            msg_segment = await process_media_file(file, config)
+            if msg_segment:
+                messages_to_send.append(msg_segment)
+        except Exception:
+            logger.exception(
+                f"[MediaParser] 媒体处理失败: platform={bundle.platform}, "
+                f"resource={_safe_resource_id(bundle.platform, bundle.resource_id)}, stage=media"
+            )
+
+    for notice in bundle.feature_notices:
+        messages_to_send.extend(text_segments(notice))
+    for text in bundle.image_translation_texts:
+        messages_to_send.append(MessageSegment.text(text))
+
+    if not messages_to_send:
+        logger.warning(
+            f"[MediaParser] 无可发送消息: platform={bundle.platform}, "
+            f"resource={_safe_resource_id(bundle.platform, bundle.resource_id)}"
+        )
+
+    return messages_to_send
 
 
 async def build_telegram_units_for_match(
@@ -597,55 +732,12 @@ async def build_telegram_units_for_match(
     )
     if payload is None:
         return []
-
-    units: list[TelegramSendUnit] = []
-    idx = start_index
-    title_consumed = False
-
-    if payload.card_image is not None:
-        card_seg = build_telegram_image_segment(payload.card_image, index=idx, spoiler=spoiler)
-        idx += 1
-        if payload.title_text and len(payload.title_text) <= TELEGRAM_CAPTION_MAX_LENGTH:
-            units.append(TelegramMessage([card_seg, TelegramEntity.text(payload.title_text)]))
-            title_consumed = True
-        else:
-            units.append(TelegramMessage([card_seg]))
-
-    if payload.title_text and not title_consumed:
-        for chunk in chunk_text(payload.title_text):
-            units.append(TelegramEntity.text(chunk))
-
-    for file in payload.files_to_send:
-        idx += 1
-        try:
-            seg = await process_telegram_media_file(file, config, index=idx, spoiler=spoiler)
-            if seg is not None:
-                units.append(seg)
-        except Exception:
-            logger.exception(
-                f"[Telegram] 媒体处理失败: platform={platform}, "
-                f"resource={_safe_resource_id(platform, resource_id)}, stage=media"
-            )
-
-    for notice in payload.feature_notices:
-        for chunk in chunk_text(notice):
-            units.append(TelegramEntity.text(chunk))
-
-    if payload.need_image_translation and payload.image_session is not None:
-        texts = await payload.image_session.translate_files_as_texts(
-            payload.media_files_for_translation
-        )
-        for text in texts:
-            units.append(TelegramEntity.text(text))
-
-    if not units:
-        logger.warning(
-            f"[Telegram] 无可发送消息: platform={platform}, "
-            f"resource={_safe_resource_id(platform, resource_id)}"
-        )
-        return []
-
-    return apply_telegram_spoiler_to_units(units) if spoiler else units
+    return await _materialize_telegram_units(
+        payload,
+        config,
+        start_index=start_index,
+        spoiler=spoiler,
+    )
 
 
 async def collect_telegram_parsed_units_from_messages(
@@ -684,6 +776,7 @@ async def collect_telegram_parsed_units_from_messages(
                     group_id=group_id,
                     user_nickname=user_nickname,
                     apply_rate_limit=apply_rate_limit,
+                    adapter="telegram",
                 )
                 if notice is not None:
                     all_notices.append(notice)
@@ -729,6 +822,7 @@ async def collect_telegram_parsed_units_from_messages(
             user_nickname=user_nickname,
             config=config,
             apply_rate_limit=apply_rate_limit,
+            adapter="telegram",
         )
         all_notices.extend(notices)
         if not matches:
@@ -768,6 +862,275 @@ async def collect_telegram_parsed_units_from_messages(
     return parsed_units, all_notices
 
 
+async def collect_cross_relay_from_onebot_messages(
+    messages: list[Message],
+    config: MediaParserConfig,
+    permission_checker: PermissionChecker,
+    card_generator: CardGenerator,
+    user_id: int,
+    group_id: int | None,
+    user_nickname: str,
+    apply_rate_limit: bool,
+    *,
+    bot: Bot | None = None,
+    reply_message: Message | None = None,
+    need_onebot: bool = True,
+    need_telegram: bool = True,
+) -> tuple[list[MessageSegment], list[TelegramSendUnit], list[str]]:
+    """从 OneBot 消息列表执行一次解析/图片翻译，同时物化 OneBot 消息段与 Telegram 发送单元。"""
+    parsed_segments: list[MessageSegment] = []
+    tg_units: list[TelegramSendUnit] = []
+    all_notices: list[str] = []
+    failures: list[tuple[str, str]] = []
+    media_index = 0
+
+    for msg_idx, message in enumerate(messages):
+        text = message.extract_plain_text()
+        if not text:
+            continue
+        intent = MessageIntent.from_text(text)
+        if intent.translate_images and not LinkRouter.match(text):
+            if bot is not None:
+                session = ImageTranslationSession(config)
+                if session.unavailable_reason:
+                    texts = session.unavailable_texts()
+                else:
+                    notice = await _check_image_translation_rate_limit(
+                        config=config,
+                        user_id=user_id,
+                        group_id=group_id,
+                        user_nickname=user_nickname,
+                        apply_rate_limit=apply_rate_limit,
+                        adapter="onebot",
+                    )
+                    if notice is not None:
+                        all_notices.append(notice)
+                        continue
+                    reader = core.image_source.ImageReader(bot, config)
+                    candidates = reader.candidates(
+                        message,
+                        reply_message if len(messages) == 1 else None,
+                    )
+                    try:
+                        texts = await session.translate_candidates_as_texts(candidates, reader)
+                    finally:
+                        await candidates.aclose()
+                if need_onebot:
+                    parsed_segments.extend(MessageSegment.text(t) for t in texts)
+                if need_telegram:
+                    tg_units.extend(TelegramEntity.text(t) for t in texts)
+            continue
+
+        matches, notices = await filter_and_count_matches(
+            text=text,
+            user_id=user_id,
+            group_id=group_id,
+            user_nickname=user_nickname,
+            config=config,
+            apply_rate_limit=apply_rate_limit,
+            adapter="onebot",
+        )
+        all_notices.extend(notices)
+        if not matches:
+            continue
+        image_session = ImageTranslationSession(config) if intent.translate_images else None
+        for platform, resource_id, parser in matches:
+            if not permission_checker.check_platform(platform):
+                continue
+            try:
+                bundle = await _parse_match_payload(
+                    platform=platform,
+                    resource_id=resource_id,
+                    parser=parser,
+                    config=config,
+                    permission_checker=permission_checker,
+                    card_generator=card_generator,
+                    need_translate=intent.translate_text,
+                    need_image_translation=intent.translate_images,
+                    stitch_images=intent.stitch_images,
+                    image_session=image_session,
+                )
+                if bundle is None:
+                    continue
+                ob_res = (
+                    await _materialize_onebot_segments(bundle, config)
+                    if need_onebot
+                    else []
+                )
+                tg_res = (
+                    await _materialize_telegram_units(
+                        bundle, config, start_index=media_index
+                    )
+                    if need_telegram
+                    else []
+                )
+                media_index += max(1, len(tg_res) + 1)
+                parsed_segments.extend(ob_res)
+                tg_units.extend(tg_res)
+                has_any = (need_onebot and bool(ob_res)) or (need_telegram and bool(tg_res))
+                if not has_any:
+                    failures.append((platform, _failure_reason(None)))
+            except Exception as exc:
+                failures.append((platform, _failure_reason(exc)))
+                logger.exception(
+                    f"[CrossRelay] 解析失败: platform={platform}, "
+                    f"resource={_safe_resource_id(platform, resource_id)}, "
+                    f"message_index={msg_idx}, stage=parse"
+                )
+
+    if failures:
+        all_notices.append(_format_failure_notice(failures))
+    return parsed_segments, tg_units, all_notices
+
+
+async def collect_cross_relay_from_telegram_messages(
+    messages: list[TelegramMessage],
+    config: MediaParserConfig,
+    permission_checker: PermissionChecker,
+    card_generator: CardGenerator,
+    user_id: int,
+    group_id: int | None,
+    user_nickname: str,
+    apply_rate_limit: bool,
+    *,
+    bot: TelegramBot | None = None,
+    source_event: TelegramChatEvent | None = None,
+    need_telegram: bool = True,
+    need_onebot: bool = True,
+) -> tuple[list[TelegramSendUnit], list[MessageSegment], list[str]]:
+    """从 Telegram 消息列表执行一次解析/图片翻译，同时物化 Telegram 发送单元与 OneBot 消息段。"""
+    tg_units: list[TelegramSendUnit] = []
+    ob_segments: list[MessageSegment] = []
+    all_notices: list[str] = []
+    failures: list[tuple[str, str]] = []
+    media_index = 0
+
+    for msg_idx, message in enumerate(messages):
+        text = extract_telegram_text(message)
+        if not text.strip():
+            continue
+        intent = MessageIntent.from_text(text)
+        if intent.translate_images and not LinkRouter.match(text):
+            if bot is not None:
+                session = ImageTranslationSession(config)
+                if session.unavailable_reason:
+                    texts = session.unavailable_texts()
+                else:
+                    notice = await _check_image_translation_rate_limit(
+                        config=config,
+                        user_id=user_id,
+                        group_id=group_id,
+                        user_nickname=user_nickname,
+                        apply_rate_limit=apply_rate_limit,
+                        adapter="telegram",
+                    )
+                    if notice is not None:
+                        all_notices.append(notice)
+                        continue
+                    if len(messages) == 1 and source_event is not None:
+                        if (
+                            source_event.media_group_id
+                            and core.telegram.MEDIA_GROUP_AGGREGATE_DELAY > 0
+                        ):
+                            await asyncio.sleep(core.telegram.MEDIA_GROUP_AGGREGATE_DELAY)
+                        reader = TelegramImageReader(
+                            bot, config, media_group_cache=TELEGRAM_MEDIA_GROUP_CACHE
+                        )
+                        candidates = reader.candidates(source_event)
+                        try:
+                            texts = await session.translate_candidates_as_texts(
+                                candidates,
+                                reader,
+                                empty_notice="未找到可翻译的图片，请附图或回复图片、相册。",
+                            )
+                        finally:
+                            await candidates.aclose()
+                    else:
+                        reader = TelegramImageReader(
+                            bot, config, media_group_cache=TELEGRAM_MEDIA_GROUP_CACHE
+                        )
+
+                        async def _msg_candidates(msg: TelegramMessage = message):
+                            for seg in reader._extract_image_segments(msg):
+                                yield core.image_source.ImageCandidate(segment=seg)
+
+                        cand_iter = _msg_candidates()
+                        try:
+                            texts = await session.translate_candidates_as_texts(
+                                cand_iter,
+                                reader,
+                                empty_notice="未找到可翻译的图片，请附图或回复图片、相册。",
+                            )
+                        finally:
+                            await cand_iter.aclose()
+                if need_telegram:
+                    tg_units.extend(TelegramEntity.text(t) for t in texts)
+                if need_onebot:
+                    ob_segments.extend(MessageSegment.text(t) for t in texts)
+            continue
+
+        matches, notices = await filter_and_count_matches(
+            text=text,
+            user_id=user_id,
+            group_id=group_id,
+            user_nickname=user_nickname,
+            config=config,
+            apply_rate_limit=apply_rate_limit,
+            adapter="telegram",
+        )
+        all_notices.extend(notices)
+        if not matches:
+            continue
+        image_session = ImageTranslationSession(config) if intent.translate_images else None
+        for platform, resource_id, parser in matches:
+            if not permission_checker.check_platform(platform):
+                continue
+            try:
+                bundle = await _parse_match_payload(
+                    platform=platform,
+                    resource_id=resource_id,
+                    parser=parser,
+                    config=config,
+                    permission_checker=permission_checker,
+                    card_generator=card_generator,
+                    need_translate=intent.translate_text,
+                    need_image_translation=intent.translate_images,
+                    stitch_images=intent.stitch_images,
+                    image_session=image_session,
+                )
+                if bundle is None:
+                    continue
+                tg_res = (
+                    await _materialize_telegram_units(
+                        bundle, config, start_index=media_index
+                    )
+                    if need_telegram
+                    else []
+                )
+                ob_res = (
+                    await _materialize_onebot_segments(bundle, config)
+                    if need_onebot
+                    else []
+                )
+                media_index += max(1, len(tg_res) + 1)
+                tg_units.extend(tg_res)
+                ob_segments.extend(ob_res)
+                has_any = (need_telegram and bool(tg_res)) or (need_onebot and bool(ob_res))
+                if not has_any:
+                    failures.append((platform, _failure_reason(None)))
+            except Exception as exc:
+                failures.append((platform, _failure_reason(exc)))
+                logger.exception(
+                    f"[CrossRelay] 解析失败: platform={platform}, "
+                    f"resource={_safe_resource_id(platform, resource_id)}, "
+                    f"message_index={msg_idx}, stage=parse"
+                )
+
+    if failures:
+        all_notices.append(_format_failure_notice(failures))
+    return tg_units, ob_segments, all_notices
+
+
 async def _handle_telegram_message(bot: TelegramBot, event: TelegramChatEvent) -> None:
     sender_id = telegram_user_id(event)
     if str(sender_id) == str(getattr(bot, "self_id", "")):
@@ -776,10 +1139,13 @@ async def _handle_telegram_message(bot: TelegramBot, event: TelegramChatEvent) -
     config = get_config()
     permission_checker = PermissionChecker(config)
 
-    if isinstance(event, TelegramGroupMessageEvent) and not permission_checker.check_group(event):
+    if isinstance(
+        event, (TelegramGroupMessageEvent, TelegramForumTopicMessageEvent)
+    ) and not permission_checker.check_group(event):
         logger.debug(
             f"[Telegram] 群权限拒绝: chat_id={event.chat.id}, "
-            f"mode={config.media_parser_group_mode}, list={sorted(config.media_parser_group_list)}"
+            f"mode={config.media_parser_telegram_group_mode}, "
+            f"list={sorted(config.media_parser_telegram_group_list)}"
         )
         return
 
@@ -791,7 +1157,11 @@ async def _handle_telegram_message(bot: TelegramBot, event: TelegramChatEvent) -
     user_nickname = telegram_nickname(event)
 
     if isinstance(event, TelegramPrivateMessageEvent) and relay_service.should_relay(event):
-        if not relay_service.has_targets():
+        onebot_bots = _get_connected_onebot_bots()
+        ob_relay_service = RelayService(config)
+        qq_relay_active = bool(onebot_bots and ob_relay_service.has_targets())
+        tg_relay_active = relay_service.has_targets()
+        if not tg_relay_active and not qq_relay_active:
             logger.warning("[TelegramRelay] 已启用但未配置目标群（负整数 chat_id）或私聊")
             return
 
@@ -809,23 +1179,82 @@ async def _handle_telegram_message(bot: TelegramBot, event: TelegramChatEvent) -
                 recorded_messages = relay_service.finish_recording(sender_id)
                 reports: DeliveryReports = {}
                 if recorded_messages:
-                    merge_reports(
-                        reports,
-                        await relay_service.forward_recording(bot, recorded_messages),
-                    )
-                    parsed_units, notices = await collect_telegram_parsed_units_from_messages(
-                        messages=recorded_messages,
-                        config=config,
-                        permission_checker=permission_checker,
-                        card_generator=card_generator,
-                        user_id=sender_id,
-                        group_id=None,
-                        user_nickname=user_nickname,
-                        apply_rate_limit=apply_rl_for_relay,
-                        bot=bot,
-                    )
-                    if parsed_units:
-                        merge_reports(reports, await relay_service.forward_units(bot, parsed_units))
+                    if not qq_relay_active:
+                        merge_reports(
+                            reports,
+                            await relay_service.forward_recording(bot, recorded_messages),
+                        )
+                        parsed_units, notices = await collect_telegram_parsed_units_from_messages(
+                            messages=recorded_messages,
+                            config=config,
+                            permission_checker=permission_checker,
+                            card_generator=card_generator,
+                            user_id=sender_id,
+                            group_id=None,
+                            user_nickname=user_nickname,
+                            apply_rate_limit=apply_rl_for_relay,
+                            bot=bot,
+                        )
+                        if parsed_units:
+                            merge_reports(reports, await relay_service.forward_units(bot, parsed_units))
+                    else:
+                        rewritten_no_spoiler = [
+                            await relay_service.build_relay_message(bot, msg, apply_spoiler=False)
+                            for msg in recorded_messages
+                        ]
+                        if tg_relay_active:
+                            merge_reports(
+                                reports,
+                                await relay_service.forward_recording(
+                                    bot, rewritten_no_spoiler, already_built=True
+                                ),
+                            )
+                        ob_recorded: list[Message] = []
+                        for rw_msg in rewritten_no_spoiler:
+                            ob_recorded.extend(
+                                await convert_telegram_message_for_onebot_relay(
+                                    bot,
+                                    rw_msg,
+                                    config,
+                                    already_rewritten=config.media_parser_modify_hash,
+                                )
+                            )
+                        if ob_recorded:
+                            for ob_bot in onebot_bots:
+                                merge_reports(
+                                    reports,
+                                    await ob_relay_service.forward_recording(
+                                        ob_bot,
+                                        ob_recorded,
+                                        already_built=True,
+                                        report_prefix="QQ",
+                                    ),
+                                )
+                        parsed_units, ob_segments, notices = (
+                            await collect_cross_relay_from_telegram_messages(
+                                messages=recorded_messages,
+                                config=config,
+                                permission_checker=permission_checker,
+                                card_generator=card_generator,
+                                user_id=sender_id,
+                                group_id=None,
+                                user_nickname=user_nickname,
+                                apply_rate_limit=apply_rl_for_relay,
+                                bot=bot,
+                                need_telegram=tg_relay_active,
+                                need_onebot=True,
+                            )
+                        )
+                        if tg_relay_active and parsed_units:
+                            merge_reports(reports, await relay_service.forward_units(bot, parsed_units))
+                        if ob_segments:
+                            for ob_bot in onebot_bots:
+                                merge_reports(
+                                    reports,
+                                    await ob_relay_service.forward_segments(
+                                        ob_bot, ob_segments, report_prefix="QQ"
+                                    ),
+                                )
                     for notice in notices:
                         try:
                             await bot.send(event, TelegramMessage([TelegramEntity.text(notice)]))
@@ -839,22 +1268,75 @@ async def _handle_telegram_message(bot: TelegramBot, event: TelegramChatEvent) -
             relay_service.append_recording_message(sender_id, event.message)
             return
 
-        relay_message = await relay_service.build_relay_message(bot, event.message)
-        reports = await relay_service.forward_message(bot, relay_message)
-        parsed_units, notices = await collect_telegram_parsed_units_from_messages(
-            messages=[event.message],
-            config=config,
-            permission_checker=permission_checker,
-            card_generator=card_generator,
-            user_id=sender_id,
-            group_id=None,
-            user_nickname=user_nickname,
-            apply_rate_limit=apply_rl_for_relay,
-            bot=bot,
-            source_event=event,
-        )
-        if parsed_units:
-            merge_reports(reports, await relay_service.forward_units(bot, parsed_units))
+        if not qq_relay_active:
+            relay_message = await relay_service.build_relay_message(bot, event.message)
+            reports = await relay_service.forward_message(bot, relay_message)
+            parsed_units, notices = await collect_telegram_parsed_units_from_messages(
+                messages=[event.message],
+                config=config,
+                permission_checker=permission_checker,
+                card_generator=card_generator,
+                user_id=sender_id,
+                group_id=None,
+                user_nickname=user_nickname,
+                apply_rate_limit=apply_rl_for_relay,
+                bot=bot,
+                source_event=event,
+            )
+            if parsed_units:
+                merge_reports(reports, await relay_service.forward_units(bot, parsed_units))
+        else:
+            reports = {}
+            rewritten_no_spoiler = await relay_service.build_relay_message(
+                bot, event.message, apply_spoiler=False
+            )
+            if tg_relay_active:
+                merge_reports(
+                    reports,
+                    await relay_service.forward_message(bot, rewritten_no_spoiler),
+                )
+            ob_messages = await convert_telegram_message_for_onebot_relay(
+                bot,
+                rewritten_no_spoiler,
+                config,
+                already_rewritten=config.media_parser_modify_hash,
+            )
+            if ob_messages:
+                for ob_bot in onebot_bots:
+                    merge_reports(
+                        reports,
+                        await ob_relay_service.forward_messages(
+                            ob_bot,
+                            ob_messages,
+                            nickname="来源私聊转发",
+                            use_forward=False,
+                            report_prefix="QQ",
+                        ),
+                    )
+            parsed_units, ob_segments, notices = await collect_cross_relay_from_telegram_messages(
+                messages=[event.message],
+                config=config,
+                permission_checker=permission_checker,
+                card_generator=card_generator,
+                user_id=sender_id,
+                group_id=None,
+                user_nickname=user_nickname,
+                apply_rate_limit=apply_rl_for_relay,
+                bot=bot,
+                source_event=event,
+                need_telegram=tg_relay_active,
+                need_onebot=True,
+            )
+            if tg_relay_active and parsed_units:
+                merge_reports(reports, await relay_service.forward_units(bot, parsed_units))
+            if ob_segments:
+                for ob_bot in onebot_bots:
+                    merge_reports(
+                        reports,
+                        await ob_relay_service.forward_segments(
+                            ob_bot, ob_segments, report_prefix="QQ"
+                        ),
+                    )
         for notice in notices:
             try:
                 await bot.send(event, TelegramMessage([TelegramEntity.text(notice)]))
@@ -902,6 +1384,7 @@ async def _handle_telegram_message(bot: TelegramBot, event: TelegramChatEvent) -
         user_nickname=user_nickname,
         config=config,
         apply_rate_limit=True,
+        adapter="telegram",
     )
 
     for notice in notices:
@@ -1015,7 +1498,13 @@ async def handle_message(
     relay_service = RelayService(config)
 
     if isinstance(event, PrivateMessageEvent) and relay_service.should_relay(event):
-        if not relay_service.has_targets():
+        tg_bots = _get_connected_telegram_bots()
+        tg_relay_service = TelegramRelayService(
+            config, media_group_cache=TELEGRAM_MEDIA_GROUP_CACHE
+        )
+        tg_relay_active = bool(tg_bots and tg_relay_service.has_targets())
+        qq_relay_active = relay_service.has_targets()
+        if not qq_relay_active and not tg_relay_active:
             logger.warning("[Relay] 已启用但未配置目标群或私聊")
             return
 
@@ -1036,20 +1525,83 @@ async def handle_message(
                 recorded_messages = relay_service.finish_recording(source_user_id)
                 reports: DeliveryReports = {}
                 if recorded_messages:
-                    merge_reports(reports, await relay_service.forward_recording(bot, recorded_messages))
-                    parsed_segments, notices = await collect_parsed_segments_from_messages(
-                        messages=recorded_messages,
-                        config=config,
-                        permission_checker=permission_checker,
-                        card_generator=card_generator,
-                        user_id=source_user_id,
-                        group_id=None,
-                        user_nickname=user_nickname,
-                        apply_rate_limit=apply_rl_for_relay,
-                        bot=bot,
-                    )
-                    if parsed_segments:
-                        merge_reports(reports, await relay_service.forward_segments(bot, parsed_segments))
+                    if not tg_relay_active:
+                        merge_reports(
+                            reports, await relay_service.forward_recording(bot, recorded_messages)
+                        )
+                        parsed_segments, notices = await collect_parsed_segments_from_messages(
+                            messages=recorded_messages,
+                            config=config,
+                            permission_checker=permission_checker,
+                            card_generator=card_generator,
+                            user_id=source_user_id,
+                            group_id=None,
+                            user_nickname=user_nickname,
+                            apply_rate_limit=apply_rl_for_relay,
+                            bot=bot,
+                        )
+                        if parsed_segments:
+                            merge_reports(
+                                reports, await relay_service.forward_segments(bot, parsed_segments)
+                            )
+                    else:
+                        rewritten_messages = [
+                            await relay_service.build_relay_message(bot, msg)
+                            for msg in recorded_messages
+                        ]
+                        if qq_relay_active:
+                            merge_reports(
+                                reports,
+                                await relay_service.forward_recording(
+                                    bot, rewritten_messages, already_built=True
+                                ),
+                            )
+                        tg_batches: list[TelegramMessage] = []
+                        for idx_offset, rw_msg in enumerate(rewritten_messages):
+                            tg_batches.extend(
+                                await convert_onebot_message_for_telegram_relay(
+                                    bot,
+                                    rw_msg,
+                                    config,
+                                    already_rewritten=config.media_parser_modify_hash,
+                                    start_index=idx_offset * 20,
+                                )
+                            )
+                        if tg_batches:
+                            for tg_bot in tg_bots:
+                                merge_reports(
+                                    reports,
+                                    await tg_relay_service.forward_batches(
+                                        tg_bot, tg_batches, report_prefix="TG"
+                                    ),
+                                )
+                        parsed_segments, tg_units, notices = (
+                            await collect_cross_relay_from_onebot_messages(
+                                messages=recorded_messages,
+                                config=config,
+                                permission_checker=permission_checker,
+                                card_generator=card_generator,
+                                user_id=source_user_id,
+                                group_id=None,
+                                user_nickname=user_nickname,
+                                apply_rate_limit=apply_rl_for_relay,
+                                bot=bot,
+                                need_onebot=qq_relay_active,
+                                need_telegram=True,
+                            )
+                        )
+                        if qq_relay_active and parsed_segments:
+                            merge_reports(
+                                reports, await relay_service.forward_segments(bot, parsed_segments)
+                            )
+                        if tg_units:
+                            for tg_bot in tg_bots:
+                                merge_reports(
+                                    reports,
+                                    await tg_relay_service.forward_units(
+                                        tg_bot, tg_units, report_prefix="TG"
+                                    ),
+                                )
                     for notice in notices:
                         try:
                             await bot.send(event, notice)
@@ -1063,23 +1615,69 @@ async def handle_message(
             relay_service.append_recording_message(source_user_id, event.original_message)
             return
 
-        relay_message = await relay_service.build_relay_message(bot, event.message)
-        reports = await relay_service.forward_message(bot, relay_message)
+        if not tg_relay_active:
+            relay_message = await relay_service.build_relay_message(bot, event.message)
+            reports = await relay_service.forward_message(bot, relay_message)
 
-        parsed_segments, notices = await collect_parsed_segments_from_messages(
-            messages=[event.message],
-            config=config,
-            permission_checker=permission_checker,
-            card_generator=card_generator,
-            user_id=source_user_id,
-            group_id=None,
-            user_nickname=user_nickname,
-            apply_rate_limit=apply_rl_for_relay,
-            bot=bot,
-            reply_message=event.reply.message if event.reply else None,
-        )
-        if parsed_segments:
-            merge_reports(reports, await relay_service.forward_segments(bot, parsed_segments))
+            parsed_segments, notices = await collect_parsed_segments_from_messages(
+                messages=[event.message],
+                config=config,
+                permission_checker=permission_checker,
+                card_generator=card_generator,
+                user_id=source_user_id,
+                group_id=None,
+                user_nickname=user_nickname,
+                apply_rate_limit=apply_rl_for_relay,
+                bot=bot,
+                reply_message=event.reply.message if event.reply else None,
+            )
+            if parsed_segments:
+                merge_reports(reports, await relay_service.forward_segments(bot, parsed_segments))
+        else:
+            reports = {}
+            relay_message = await relay_service.build_relay_message(bot, event.message)
+            if qq_relay_active:
+                merge_reports(reports, await relay_service.forward_message(bot, relay_message))
+
+            tg_batches = await convert_onebot_message_for_telegram_relay(
+                bot,
+                relay_message,
+                config,
+                already_rewritten=config.media_parser_modify_hash,
+            )
+            if tg_batches:
+                for tg_bot in tg_bots:
+                    merge_reports(
+                        reports,
+                        await tg_relay_service.forward_batches(
+                            tg_bot, tg_batches, report_prefix="TG"
+                        ),
+                    )
+
+            parsed_segments, tg_units, notices = await collect_cross_relay_from_onebot_messages(
+                messages=[event.message],
+                config=config,
+                permission_checker=permission_checker,
+                card_generator=card_generator,
+                user_id=source_user_id,
+                group_id=None,
+                user_nickname=user_nickname,
+                apply_rate_limit=apply_rl_for_relay,
+                bot=bot,
+                reply_message=event.reply.message if event.reply else None,
+                need_onebot=qq_relay_active,
+                need_telegram=True,
+            )
+            if qq_relay_active and parsed_segments:
+                merge_reports(reports, await relay_service.forward_segments(bot, parsed_segments))
+            if tg_units:
+                for tg_bot in tg_bots:
+                    merge_reports(
+                        reports,
+                        await tg_relay_service.forward_units(
+                            tg_bot, tg_units, report_prefix="TG"
+                        ),
+                    )
         for notice in notices:
             try:
                 await bot.send(event, notice)
@@ -1287,39 +1885,7 @@ async def build_messages_for_match(
     )
     if payload is None:
         return []
-
-    messages_to_send: list[MessageSegment] = []
-    if payload.card_image is not None:
-        messages_to_send.append(MessageSegment.image(payload.card_image))
-
-    if payload.title_text:
-        messages_to_send.append(MessageSegment.text(payload.title_text))
-
-    for file in payload.files_to_send:
-        try:
-            msg_segment = await process_media_file(file, config)
-            if msg_segment:
-                messages_to_send.append(msg_segment)
-        except Exception:
-            logger.exception(
-                f"[MediaParser] 媒体处理失败: platform={platform}, "
-                f"resource={_safe_resource_id(platform, resource_id)}, stage=media"
-            )
-
-    for notice in payload.feature_notices:
-        messages_to_send.extend(text_segments(notice))
-    if payload.need_image_translation and payload.image_session is not None:
-        messages_to_send.extend(
-            await payload.image_session.translate_files(payload.media_files_for_translation)
-        )
-
-    if not messages_to_send:
-        logger.warning(
-            f"[MediaParser] 无可发送消息: platform={platform}, "
-            f"resource={_safe_resource_id(platform, resource_id)}"
-        )
-
-    return messages_to_send
+    return await _materialize_onebot_segments(payload, config)
 
 
 async def dispatch_messages(

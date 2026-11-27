@@ -31,10 +31,14 @@ class MediaParserConfig(BaseModel):
     media_parser_magnet_enabled: bool = True
 
     # ========== 群组控制 ==========
-    # 控制模式：whitelist（白名单）/ blacklist（黑名单）
+    # QQ（OneBot V11）群组控制模式：whitelist（白名单）/ blacklist（黑名单）
     media_parser_group_mode: Literal["whitelist", "blacklist"] = "blacklist"
-    # 群组列表
+    # QQ 群号列表
     media_parser_group_list: Set[int] = set()
+    # Telegram 群组独立控制模式：whitelist（白名单）/ blacklist（黑名单）
+    media_parser_telegram_group_mode: Literal["whitelist", "blacklist"] = "blacklist"
+    # Telegram 群组/超级群组/话题群列表（负整数 chat_id，如 -1001234567890）
+    media_parser_telegram_group_list: Set[int] = set()
 
     # ========== 功能开关 ==========
     # 是否发送预览卡片
@@ -50,10 +54,16 @@ class MediaParserConfig(BaseModel):
     media_parser_forward_retry_times: int = 0
     # Telegram 普通会话（群组 / 超级群 / 话题群 / 非转发私聊）是否对媒体与文本启用防剧透遮罩（Spoiler）
     media_parser_telegram_spoiler: bool = False
+    # 私聊来源转发（Relay）总开关（双端在线时支持 QQ <-> Telegram 跨平台同步转发）
     media_parser_relay_enabled: bool = False
+    # QQ 私聊转发来源与目标
     media_parser_relay_source_user_id: Set[int] = set()
     media_parser_relay_target_group_ids: Set[int] = set()
     media_parser_relay_target_private_ids: Set[int] = set()
+    # Telegram 私聊转发来源与目标（与 QQ 独立配置）
+    media_parser_telegram_relay_source_user_id: Set[int] = set()
+    media_parser_telegram_relay_target_group_ids: Set[int] = set()
+    media_parser_telegram_relay_target_private_ids: Set[int] = set()
     # 转发多群时对图片注入不同随机字节，使各群哈希各异（缓解相同图片被去重的风控问题）
     media_parser_relay_unique_image: bool = False
     # Telegram 私聊来源转发（Relay）目标投递是否对媒体与文本启用防剧透遮罩（Spoiler）
@@ -126,10 +136,14 @@ class MediaParserConfig(BaseModel):
     media_parser_rate_limit_daily: int = 30
     # 单条消息最多可解析的链接数（0 = 不限）
     media_parser_rate_limit_per_message: int = 3
-    # 豁免用户名单（命中即不计数也不限制）
+    # QQ（OneBot V11）与通用豁免用户名单（命中即不计数也不限制）
     media_parser_rate_limit_exempt_users: Set[int] = set()
-    # 豁免群名单（命中即不计数也不限制）
+    # QQ（OneBot V11）与通用豁免群名单（命中即不计数也不限制）
     media_parser_rate_limit_exempt_groups: Set[int] = set()
+    # Telegram 独立豁免用户名单（正整数 user_id）
+    media_parser_telegram_rate_limit_exempt_users: Set[int] = set()
+    # Telegram 独立豁免群组名单（负整数 chat_id，如 -1001234567890）
+    media_parser_telegram_rate_limit_exempt_groups: Set[int] = set()
     # relay 路径是否豁免速率限制
     media_parser_rate_limit_relay_exempt: bool = True
     # SQLite 持久化路径
