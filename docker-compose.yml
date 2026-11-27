@@ -1,6 +1,7 @@
 services:
   # Nonebot 机器人服务
   nonebot:
+    image: ${MEDIA_PARSER_IMAGE:-ghcr.io/wenhe233/nonebot-plugin-mediaparser:latest}
     build:
       context: .
       args:
