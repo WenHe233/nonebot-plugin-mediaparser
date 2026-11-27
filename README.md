@@ -1,9 +1,10 @@
 # Nonebot 媒体解析插件
 
-自动解析 Twitter、Pixiv、E-hentai、NGA、JM、Magnet 链接，生成预览卡片并发送媒体文件。
+自动解析 Twitter、Pixiv、E-hentai、NGA、JM、Magnet 链接，生成预览卡片并发送媒体文件。原生支持 **OneBot V11（QQ）** 与 **Telegram Bot** 双适配器。
 
 ## 功能特性
 
+- 🤖 **双平台适配**：同时支持 **OneBot V11（QQ）** 与 **Telegram Bot**（私聊、普通群、超级群、Forum Topic 话题群），可单端或双端并行部署
 - 🐦 **Twitter/X 解析**：支持推文、视频、动图、引用推文 (QRT)、回复解析，原生深色主题卡片
 - 🎨 **Pixiv 解析**：支持插画、多图、Ugoira 动图（自动转 GIF）
 - 📚 **E-hentai 解析**：支持画廊解析（支持 Cookies 访问 exhentai/赞助画廊），优先显示日文标题
@@ -12,10 +13,10 @@
 - 🧲 **Magnet 解析**：通过 [whatslink.info](https://whatslink.info) 查询资源名/大小/文件数，并将多张内容截图合成一张自适应网格图发送
 - 🖼️ **预览卡片**：各平台专属模板 + 通用模板，自适应宽度
 - 🌐 **翻译功能**：支持手动翻译与自动翻译，按平台独立开关，兼容 OpenAI 接口
-- 📝 **图片翻译**：链接附带“翻译图片”，或回复图片、合并转发记录触发，按图片编号返回译文
+- 📝 **图片翻译**：链接附带“翻译图片”，或附图、回复图片/相册/合并转发记录触发，按图片编号返回译文
 - 🧩 **推特横向拼图**：链接附带“横向拼图”，卡片完整横排，并额外发送无缝拼接图
-- 📦 **合并转发**：可配置合并转发模式，避免刷屏（含超时保护，防止大文件重复发送）
-- 📨 **私聊来源转发**：支持指定来源 QQ，转发到指定群聊/私聊，媒体自动改 hash
+- 📦 **合并转发与相册聚合**：OneBot 支持合并转发防刷屏（含超时保护）；Telegram 自动将多图/视频聚合为原生相册（`sendMediaGroup`），超限图片自动无损转为原文件发送
+- 📨 **私聊来源转发**：支持指定来源 QQ 或 Telegram 账号（实时转发与 `合并转发`…`end` 录制模式），转发到指定群聊/私聊，媒体自动改 hash
 - 🚦 **速率限制**：用户级滑动窗口配额（小时/日）+ 单条消息链接数上限 + 群/用户豁免名单 + SQLite 持久化；超额提示模板可定制
 - 🔒 **防屏蔽处理**：自动修改文件哈希，降低屏蔽风险
 - ⚙️ **灵活配置**：支持模块开关、黑白名单、GIF 转换开关等
@@ -30,8 +31,8 @@
 1. **克隆并安装**：
    ```bash
    # 在你的 bot 项目根目录下
-   git clone https://gitea.wen-he.icu:65000/Wen_He/nonebot-plugin-mediaparser
-   cd nonebot-plugin-media-parser
+   git clone https://github.com/WenHe233/nonebot-plugin-mediaparser
+   cd nonebot-plugin-mediaparser
    pip install .
    ```
 
@@ -41,41 +42,47 @@
    [tool.nonebot]
    plugins = ["nonebot_plugin_media_parser"]
    ```
-   或者在 `bot.py` 中添加：
+   或者在 `bot.py` 中注册所需适配器（OneBot V11 / Telegram）并加载插件：
    ```python
    nonebot.load_plugin("nonebot_plugin_media_parser")
    ```
+   > 若接入 Telegram Bot，请确保 `.env` 的 `DRIVER` 中包含 `~httpx`（例如 `DRIVER=~fastapi+~httpx+~websockets`）。
 
 ### 方式二：独立部署 (Docker)
 
-如果你想单独运行此插件作为 Bot：
+如果你想单独运行此插件作为 Bot（内置 OneBot V11 与 Telegram 双适配器入口）：
 
 1. **克隆仓库**：
    ```bash
-   git clone https://gitea.wen-he.icu:65000/Wen_He/nonebot-plugin-mediaparser
-   cd nonebot-plugin-media-parser
+   git clone https://github.com/WenHe233/nonebot-plugin-mediaparser
+   cd nonebot-plugin-mediaparser
    ```
 
 2. **配置**：
    ```bash
    cp .env.example .env
-   # 编辑 .env 填入必要的配置（如 Cookies）
+   # 编辑 .env 填入必要的配置（如 TELEGRAM_BOTS、Cookies、翻译密钥等）
    ```
 
-   国内网络构建时可在 `.env` 中启用镜像源：
+3. **启动服务（二选一）**：
 
-   ```env
-   MEDIA_PARSER_BUILD_USE_CN_MIRROR=true
-   ```
+   - **方式 A：直接使用 GitHub Actions 预构建镜像（推荐）**
+     ```bash
+     docker compose pull && docker compose up -d
+     ```
+     默认使用 `ghcr.io/wenhe233/nonebot-plugin-mediaparser:latest`，也可通过环境变量 `MEDIA_PARSER_IMAGE` 指定镜像标签。
 
-   该开关会同时切换 Debian APT、PyPI 与 Playwright 浏览器下载源；对应地址可通过
-   `MEDIA_PARSER_BUILD_APT_MIRROR`、`MEDIA_PARSER_BUILD_PYPI_INDEX_URL` 和
-   `MEDIA_PARSER_BUILD_PLAYWRIGHT_DOWNLOAD_HOST` 单独覆盖。关闭开关则使用官方源。
-
-3. **启动**：
-   ```bash
-   docker compose up -d --build
-   ```
+   - **方式 B：本地构建镜像并启动**
+     ```bash
+     docker compose up -d --build
+     ```
+     国内网络构建时可在 `.env` 中启用镜像源：
+     ```env
+     MEDIA_PARSER_BUILD_USE_CN_MIRROR=true
+     ```
+     该开关会同时切换 Debian APT、PyPI 与 Playwright 浏览器下载源；对应地址可通过
+     `MEDIA_PARSER_BUILD_APT_MIRROR`、`MEDIA_PARSER_BUILD_PYPI_INDEX_URL` 和
+     `MEDIA_PARSER_BUILD_PLAYWRIGHT_DOWNLOAD_HOST` 单独覆盖。关闭开关则使用官方源。
 
 4. **查看日志**：
    ```bash
@@ -85,6 +92,52 @@
 普通安装方式下，插件使用 NoneBot 的统一日志输出；日志文件与轮转策略由 Bot
 项目自身的 Loguru/NoneBot 配置管理。解析完全失败时，聊天中只返回简短原因，
 详细的失败阶段和异常堆栈记录在统一日志中。
+
+## Telegram Bot 接入与使用说明
+
+### 1. 创建机器人并关闭群隐私模式
+
+1. 在 Telegram 中联系 `@BotFather`，发送 `/newbot` 创建机器人并获取 Bot Token。
+2. **关键步骤（群聊自动解析必做）**：Telegram Bot 默认开启群隐私模式（Group Privacy Mode），在群组中仅能收到 `/` 命令或回复 Bot 的消息，无法监听普通链接消息。请任选一种方式放开权限：
+   - 在 `@BotFather` 中发送 `/setprivacy` → 选择你的机器人 → 选择 **`Disable`**（若机器人已在群内，建议重新拉入群组以确保生效）；
+   - 或直接将机器人设为目标群组的**管理员**。
+
+### 2. `.env` 配置
+
+在 `.env` 中填入 Telegram 适配器配置（未配置 `TELEGRAM_BOTS` 时不会启动 Telegram 连接，不影响纯 OneBot 部署）：
+
+```env
+# 需包含 ~httpx 驱动以供 Telegram 适配器发起请求
+DRIVER=~fastapi+~httpx+~websockets
+
+# Telegram Bot 列表（JSON 数组格式，支持配置多个 Bot）
+TELEGRAM_BOTS='[{"token": "123456789:ABCDEF..."}]'
+
+# Telegram API 代理（可选，国内服务器部署通常需要）
+TELEGRAM_PROXY=http://127.0.0.1:7890
+
+# Webhook 地址（可选；留空默认使用 Polling 长轮询模式）
+TELEGRAM_WEBHOOK_URL=
+```
+
+### 3. 支持的会话与群组 ID 规则
+
+- **支持会话类型**：私聊（Private）、普通群组（Group）、超级群组（Supergroup）以及开启话题的超级群组（Forum Topic，自动识别并携带 `message_thread_id` 回复至对应话题）。同时支持提取富文本超链接（`text_link`）中的隐藏 URL。
+- **负数群组 `chat_id` 配置**：Telegram 群组与超级群组的 `chat_id` 为**负整数**（例如 `-1001234567890`）。在以下配置项中直接填入负数整数即可生效：
+  - `MEDIA_PARSER_GROUP_LIST=[-1001234567890]`（群组黑白名单）
+  - `MEDIA_PARSER_RATE_LIMIT_EXEMPT_GROUPS=[-1001234567890]`（速率限制豁免群组）
+  - `MEDIA_PARSER_RELAY_TARGET_GROUP_IDS=[-1001234567890]`（私聊来源转发目标群组）
+- **双端共存互不干扰**：同一实例同时接入 QQ（正数群号）与 Telegram（负数 `chat_id`）时，群权限匹配与私聊转发会自动按正负群号分流，互不影响。
+
+### 4. Telegram 原生消息与媒体特性
+
+- **多图/视频相册自动合并（`sendMediaGroup`）**：单次解析包含多张图片或视频时，自动按每组最多 10 项聚合为原生相册发送；若相册发送异常会自动回退为逐条发送。
+- **超限图片无损转文件（`Document` 自动降级）**：当预览卡片（如超长 Twitter 引用/回复链、NGA 长帖、横向拼图）或高清原图超出 Telegram Photo 限制（体积 `> 10 MiB`、`宽 + 高 > 10000` 或长宽比 `> 20`）时，自动降级为无损 `Document` 原文件发送，避免压缩糊图或 `PHOTO_INVALID_DIMENSIONS` 发送失败。
+- **动图内联播放（`Animation`）**：GIF 以及转换后的 Twitter 动图 / Pixiv Ugoira 均以 `Animation` 发送并支持聊天内自动循环播放；若关闭 `MEDIA_PARSER_CONVERT_TO_GIF` 或转换失败，直接以无损 MP4 `Animation` 发送。
+- **图片与相册翻译（`翻译图片`）**：支持在发送图片、原图文件（`Document`）或多图相册时附带 `翻译图片`，也支持回复单张图片或相册中的任意一张图片发送 `翻译图片`（自动还原并按序翻译整组相册图片）。
+- **Telegram 私聊来源转发（Relay）**：在 `MEDIA_PARSER_RELAY_SOURCE_USER_ID` 中填入来源 Telegram 用户的数字 ID 后：
+  - **实时转发**：来源私聊发送的普通消息（含文本、图片、视频、动图、语音、音频、文件）会自动转发至目标群组（负数 `chat_id`）与目标私聊（正数 `chat_id`），命中链接或图片翻译时一并附带解析结果。
+  - **合并录制模式**：在私聊发送 `合并转发` 进入录制状态，连续发送多条消息后发送 `end`，即可将录制期间的消息与解析结果按序批量投递至所有目标会话（支持 `MEDIA_PARSER_MODIFY_HASH` 与 `MEDIA_PARSER_RELAY_UNIQUE_IMAGE`）。
 
 ### 字体与正文渲染
 
@@ -109,6 +162,11 @@ NGA 正文只解释支持的标签，普通方括号、未知标签和不完整�
 复制 `.env.example` 为 `.env` 并根据需要修改：
 
 ```env
+# Telegram 适配器配置（可选）
+# TELEGRAM_BOTS='[{"token": "123456789:ABCDEF..."}]'
+# TELEGRAM_PROXY=http://127.0.0.1:7890
+# TELEGRAM_WEBHOOK_URL=
+
 # 模块开关
 MEDIA_PARSER_TWITTER_ENABLED=true
 MEDIA_PARSER_PIXIV_ENABLED=true
@@ -120,7 +178,7 @@ MEDIA_PARSER_NGA_ENABLED=true
 MEDIA_PARSER_JM_ENABLED=false
 MEDIA_PARSER_MAGNET_ENABLED=true
 
-# 群组控制（whitelist / blacklist）
+# 群组控制（whitelist / blacklist；Telegram 群组使用负数 chat_id，如 -1001234567890）
 MEDIA_PARSER_GROUP_MODE=blacklist
 MEDIA_PARSER_GROUP_LIST=[]
 
@@ -134,6 +192,7 @@ MEDIA_PARSER_RELAY_ENABLED=false
 MEDIA_PARSER_RELAY_SOURCE_USER_ID=[]
 MEDIA_PARSER_RELAY_TARGET_GROUP_IDS=[]
 MEDIA_PARSER_RELAY_TARGET_PRIVATE_IDS=[]
+MEDIA_PARSER_RELAY_UNIQUE_IMAGE=false
 
 # 网络设置
 MEDIA_PARSER_TIMEOUT=30
@@ -175,7 +234,7 @@ MEDIA_PARSER_MAGNET_API_BASE=https://whatslink.info/api/v1/link
 MEDIA_PARSER_MAGNET_MAX_SCREENSHOTS=6
 MEDIA_PARSER_MAGNET_GRID_MAX_WIDTH=1600
 
-# 速率限制
+# 速率限制（Telegram 豁免群同样支持负数 chat_id）
 MEDIA_PARSER_RATE_LIMIT_ENABLED=true
 MEDIA_PARSER_RATE_LIMIT_HOURLY=8
 MEDIA_PARSER_RATE_LIMIT_DAILY=30
@@ -228,7 +287,7 @@ MEDIA_PARSER_RATE_LIMIT_PER_MESSAGE_MSG="单条消息最多解析 {limit} 个链
 先开启 `MEDIA_PARSER_TRANSLATE_ENABLED=true` 并填写 API 地址和密钥，然后使用：
 
 - `翻译图片 https://x.com/用户/status/推文ID`：翻译解析器下载的原图，正文继续遵循自动翻译设置。
-- 回复任意图片或合并转发记录发送 `翻译图片`：按出现顺序返回“图片 1”“图片 2”等译文；也支持图片和关键词一起发送。
+- 回复任意图片、Telegram 相册或合并转发记录发送 `翻译图片`：按出现顺序返回“图片 1”“图片 2”等译文；也支持图片/相册和关键词一起发送。
 - 回复聊天记录时，预览卡片、原图和拼接图都属于待翻译图片；完全重复的图片只翻译一次。
 - 同条消息含链接时优先处理链接里的图片，否则处理当前附图或回复内容。两个关键词可组合，例如 `翻译图片 横向拼图 https://x.com/用户/status/推文ID`。
 
@@ -267,10 +326,10 @@ MEDIA_PARSER_TRANSLATE_IMAGE_MODEL=deepseek-flash
 ### 私聊来源转发
 
 - **启用转发**：`MEDIA_PARSER_RELAY_ENABLED=true`
-- **来源账号**：`MEDIA_PARSER_RELAY_SOURCE_USER_ID=[123456789,987654321]`
-- **目标列表**：`MEDIA_PARSER_RELAY_TARGET_GROUP_IDS=[111111,222222]`、`MEDIA_PARSER_RELAY_TARGET_PRIVATE_IDS=[333333]`
-- **转发规则**：来源私聊消息若命中可解析链接，则转发原消息并附带解析结果；若未命中则直接转发原消息
-- **媒体处理**：原消息中图片/视频/语音会先改 hash 再转发
+- **来源账号**：`MEDIA_PARSER_RELAY_SOURCE_USER_ID=[123456789,987654321]`（支持 QQ 号与 Telegram 用户数字 ID）
+- **目标列表**：`MEDIA_PARSER_RELAY_TARGET_GROUP_IDS=[111111,-1001234567890]`（正数为 QQ 群，负数为 Telegram 群）、`MEDIA_PARSER_RELAY_TARGET_PRIVATE_IDS=[333333]`
+- **转发规则**：来源私聊消息若命中可解析链接或图片翻译，则转发原消息并附带解析结果；若未命中则直接转发原消息。支持普通消息实时转发，以及发送 `合并转发` 开始录制、发送 `end` 批量转发的录制模式
+- **媒体处理**：原消息中图片/视频/动图/语音/音频/文件会按配置先改 hash 再转发（开启 `MEDIA_PARSER_RELAY_UNIQUE_IMAGE=true` 时多群图片各自注入不同随机字节）
 
 发送失败或部分目标失败时，会向来源会话返回提示。超时或连接中断表示发送结果未知，
 不会自动重试或拆成逐条补发，以免重复发送；明确失败时按配置执行重试。
@@ -285,28 +344,37 @@ MEDIA_PARSER_TRANSLATE_IMAGE_MODEL=deepseek-flash
 - **豁免**：`EXEMPT_USERS` 或 `EXEMPT_GROUPS` **任一命中即豁免**全部三类上限
 - **Relay 路径**：`RATE_LIMIT_RELAY_EXEMPT=true`（默认）使来源私聊转发路径不受速率限制
 - **持久化**：SQLite，默认 `./data/media_parser/rate_limit.db`，自动建表/清理；DB 故障时 fail-open 放行
-- **超额提示**：三类上限分别可定制模板，可用变量：`{user}` 用户昵称、`{user_id}` 用户 QQ、`{limit}` 上限值、`{used}` 当前已用、`{reset_in}` 距离 +1 的剩余时间（人类可读）、`{dropped}` 本次被丢弃的链接数。未知变量会保留原样，可在模板中写 `[CQ:at,qq={user_id}]` 进行真实 @提及
+- **超额提示**：三类上限分别可定制模板，可用变量：`{user}` 用户昵称、`{user_id}` 用户 ID（QQ 或 Telegram ID）、`{limit}` 上限值、`{used}` 当前已用、`{reset_in}` 距离 +1 的剩余时间（人类可读）、`{dropped}` 本次被丢弃的链接数。未知变量会保留原样，OneBot 下可在模板中写 `[CQ:at,qq={user_id}]` 进行真实 @提及
 
 ## 项目结构
 
 ```
-nonebot-plugin-media-parser/
-├── bot.py                          # Nonebot 入口
-├── pyproject.toml                  # 项目配置
+nonebot-plugin-mediaparser/
+├── .github/
+│   └── workflows/
+│       └── docker.yml              # GitHub Actions 测试与 GHCR 镜像构建
+├── bot.py                          # Nonebot 入口（OneBot V11 & Telegram）
+├── pyproject.toml                  # 项目配置与依赖声明
 ├── Dockerfile                      # Docker 构建
-├── docker-compose.yml              # Docker 编排
+├── docker-compose.yml              # Docker 编排（支持 GHCR 预构建镜像与本地构建）
 ├── .env.example                    # 配置示例
 └── nonebot_plugin_media_parser/
-    ├── __init__.py                 # 插件入口 & 消息处理
+    ├── __init__.py                 # 插件入口 & 双适配器消息处理
     ├── config.py                   # 配置模型
     ├── core/
     │   ├── card_generator.py       # 卡片生成（模板路由）
+    │   ├── delivery.py             # OneBot 消息投递与合并转发控制
+    │   ├── font_manager.py         # 按需字体下载、校验与缓存管理
+    │   ├── image_source.py         # OneBot 图片与合并转发图片读取
+    │   ├── image_translator.py     # 图片视觉翻译与配额会话编排
     │   ├── link_router.py          # 链接识别 & 解析器路由
     │   ├── media_processor.py      # 哈希修改 & 文件处理
-    │   ├── permission.py           # 权限 & 平台开关检查
+    │   ├── message_intent.py       # 消息关键词意图识别（翻译/横向拼图等）
+    │   ├── permission.py           # 权限 & 平台开关检查（OneBot & Telegram）
     │   ├── rate_limit.py           # 速率限制（SQLite 滑动窗口）
-    │   ├── relay.py                # 私聊来源转发
-    │   └── translator.py           # 翻译器（OpenAI 兼容）
+    │   ├── relay.py                # OneBot 私聊来源转发与录制
+    │   ├── telegram.py             # Telegram 适配（相册/超限降级/图片读取/Relay）
+    │   └── translator.py           # 文本翻译器（OpenAI 兼容）
     ├── parsers/
     │   ├── base.py                 # 解析器基类
     │   ├── twitter.py              # Twitter 解析器
@@ -317,6 +385,8 @@ nonebot-plugin-media-parser/
     │   └── magnet.py               # Magnet 解析器（whatslink.info）
     ├── models/
     │   └── media.py                # MediaInfo / MediaFile 数据模型
+    ├── resources/
+    │   └── fonts.json              # 字体清单与字符映射配置
     ├── templates/
     │   ├── card.html.jinja2        # 通用卡片模板
     │   ├── card.css
@@ -325,6 +395,11 @@ nonebot-plugin-media-parser/
     │   ├── nga_card.html.jinja2    # NGA 专用模板
     │   └── nga_card.css
     └── utils/
+        ├── http_client.py          # 共享 HTTP 客户端封装
+        ├── images.py               # 图像缩放、校验与横向拼接
+        ├── nga_content.py          # NGA BBCode 标签解析
+        ├── text.py                 # 文本清理与字符统计
+        ├── twitter_context.py      # Twitter 引用/转推/回复上下文展开
         └── video.py                # MP4 → GIF 转换
 ```
 
