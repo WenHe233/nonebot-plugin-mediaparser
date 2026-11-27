@@ -29,7 +29,7 @@ def test_code_defaults_match_documented_translation_defaults():
 
     pyproject_path = Path(__file__).resolve().parents[1] / "pyproject.toml"
     pyproject_text = pyproject_path.read_text(encoding="utf-8")
-    assert re.search(r'^version\s*=\s*"1\.0\.0"$', pyproject_text, re.MULTILINE)
+    assert re.search(r'^version\s*=\s*"1\.0\.1"$', pyproject_text, re.MULTILINE)
 
 
 def test_platform_permissions_preserve_existing_defaults():
