@@ -72,6 +72,8 @@ def test_htmlrender_has_a_render_backend():
         ("pixiv", "card.html.jinja2"),
         ("twitter", "twitter_card.html.jinja2"),
         ("nga", "nga_card.html.jinja2"),
+        ("xiaohongshu", "xiaohongshu_card.html.jinja2"),
+        ("xiaoheihe", "xiaoheihe_card.html.jinja2"),
     ],
 )
 async def test_card_base_url_points_to_template_file(

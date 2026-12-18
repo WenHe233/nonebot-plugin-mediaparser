@@ -29,6 +29,12 @@ class MediaParserConfig(BaseModel):
     media_parser_jm_enabled: bool = False
     # 是否启用 magnet 链接解析（whatslink.info）
     media_parser_magnet_enabled: bool = True
+    # 是否启用小红书解析
+    media_parser_xiaohongshu_enabled: bool = True
+    # 是否启用小黑盒解析
+    media_parser_xiaoheihe_enabled: bool = True
+    # 是否启用 GitHub 仓库解析
+    media_parser_github_enabled: bool = True
 
     # ========== 群组控制 ==========
     # QQ（OneBot V11）群组控制模式：whitelist（白名单）/ blacklist（黑名单）
@@ -84,6 +90,12 @@ class MediaParserConfig(BaseModel):
     # NGA Cookies（访问 NGA API 必需）
     # 浏览器登录 NGA 后，F12 → Network → 复制 Cookie 头的值
     media_parser_nga_cookies: str | None = None
+    # 小红书 Cookies（可选，默认免登录解析；云服务器 IP 频繁触发风控时可按需填写）
+    media_parser_xiaohongshu_cookies: str | None = None
+    # 小黑盒 Cookies（可选，默认免登录解析；高频触发频控时可填写 x_xhh_tokenid=...）
+    media_parser_xiaoheihe_cookies: str | None = None
+    # GitHub Personal Access Token（可选，仅页面未内联 README 需回退 REST API 时提升限额）
+    media_parser_github_token: str | None = None
 
     # ========== 翻译设置 ==========
     # 翻译总开关
@@ -94,6 +106,8 @@ class MediaParserConfig(BaseModel):
     media_parser_translate_ehentai: bool = True
     media_parser_translate_nga: bool = False  # NGA 基本是中文，默认关闭
     media_parser_translate_jm: bool = True
+    media_parser_translate_xiaohongshu: bool = False  # 小红书基本是中文，默认关闭
+    media_parser_translate_xiaoheihe: bool = False  # 小黑盒基本是中文，默认关闭
     # OpenAI 兼容 API 设置
     media_parser_translate_api_base: str = "https://api.openai.com/v1"
     media_parser_translate_api_key: str = ""
@@ -116,6 +130,8 @@ class MediaParserConfig(BaseModel):
     media_parser_auto_translate_ehentai: bool = True
     media_parser_auto_translate_nga: bool = False  # NGA 基本是中文，默认关闭
     media_parser_auto_translate_jm: bool = True
+    media_parser_auto_translate_xiaohongshu: bool = False
+    media_parser_auto_translate_xiaoheihe: bool = False
     # 自动翻译触发的最小字符数（排除链接、标签等无关内容后）
     media_parser_auto_translate_min_chars: int = 20
 
@@ -126,6 +142,12 @@ class MediaParserConfig(BaseModel):
     media_parser_magnet_max_screenshots: int = 6
     # 拼图成品最大宽度（像素）
     media_parser_magnet_grid_max_width: int = 1600
+
+    # ========== GitHub 解析 ==========
+    # README 渲染图片最大高度（像素，0 表示不截断）
+    media_parser_github_readme_max_height: int = Field(default=4500, ge=0)
+    # README 渲染视口宽度（像素）
+    media_parser_github_readme_width: int = Field(default=840, ge=400, le=1600)
 
     # ========== 速率限制 ==========
     # 总开关

@@ -4,9 +4,9 @@
 定义媒体信息和媒体文件的数据结构
 """
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class MediaFile(BaseModel):
@@ -53,3 +53,5 @@ class MediaInfo(BaseModel):
     # 翻译字段（可选）
     translated_title: str | None = None  # 翻译后的标题
     translated_description: str | None = None  # 翻译后的描述/正文
+    # 平台扩展字段（如收藏数、IP 属地、GitHub README HTML / OG 地址等）
+    extra: dict[str, Any] = Field(default_factory=dict)

@@ -15,6 +15,12 @@ def test_code_defaults_match_documented_translation_defaults():
     assert config.media_parser_auto_translate_pixiv is True
     assert config.media_parser_auto_translate_ehentai is True
     assert config.media_parser_auto_translate_jm is True
+    assert config.media_parser_translate_xiaohongshu is False
+    assert config.media_parser_translate_xiaoheihe is False
+    assert config.media_parser_auto_translate_xiaohongshu is False
+    assert config.media_parser_auto_translate_xiaoheihe is False
+    assert config.media_parser_github_readme_max_height == 4500
+    assert config.media_parser_github_readme_width == 840
     assert config.media_parser_pixiv_r18_enabled is False
     assert config.media_parser_pixiv_r18g_enabled is False
     assert config.media_parser_telegram_spoiler is False
@@ -38,6 +44,9 @@ def test_platform_permissions_preserve_existing_defaults():
     assert checker.check_platform("pixiv") is True
     assert checker.check_platform("nga") is True
     assert checker.check_platform("magnet") is True
+    assert checker.check_platform("xiaohongshu") is True
+    assert checker.check_platform("xiaoheihe") is True
+    assert checker.check_platform("github") is True
     assert checker.check_platform("ehentai") is False
     assert checker.check_platform("jm") is False
 

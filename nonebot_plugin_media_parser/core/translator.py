@@ -121,6 +121,12 @@ class Translator:
         elif media_info.platform == "jm":
             total_chars += calc(media_info.title)
             total_chars += calc(media_info.description)
+        elif media_info.platform == "xiaohongshu":
+            total_chars += calc(media_info.title)
+            total_chars += calc(media_info.description)
+        elif media_info.platform == "xiaoheihe":
+            total_chars += calc(media_info.title)
+            total_chars += calc(html_to_plain_text(media_info.description))
 
         return total_chars >= min_chars
 
@@ -318,6 +324,31 @@ class Translator:
             if media_info.description:
                 key = str(counter)
                 texts[key] = media_info.description
+                field_mapping[key] = "description"
+                counter += 1
+
+        elif platform == "xiaohongshu":
+            if media_info.title:
+                key = str(counter)
+                texts[key] = media_info.title
+                field_mapping[key] = "title"
+                counter += 1
+            if media_info.description:
+                key = str(counter)
+                texts[key] = media_info.description
+                field_mapping[key] = "description"
+                counter += 1
+
+        elif platform == "xiaoheihe":
+            if media_info.title:
+                key = str(counter)
+                texts[key] = media_info.title
+                field_mapping[key] = "title"
+                counter += 1
+            description = html_to_plain_text(media_info.description)
+            if description:
+                key = str(counter)
+                texts[key] = description
                 field_mapping[key] = "description"
                 counter += 1
 

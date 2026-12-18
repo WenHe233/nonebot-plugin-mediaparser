@@ -39,6 +39,12 @@ def test_wheel_contains_templates_and_font_manifest(tmp_path):
         "nonebot_plugin_media_parser/templates/nga_card.html.jinja2",
         "nonebot_plugin_media_parser/templates/twitter_card.css",
         "nonebot_plugin_media_parser/templates/twitter_card.html.jinja2",
+        "nonebot_plugin_media_parser/templates/xiaohongshu_card.css",
+        "nonebot_plugin_media_parser/templates/xiaohongshu_card.html.jinja2",
+        "nonebot_plugin_media_parser/templates/xiaoheihe_card.css",
+        "nonebot_plugin_media_parser/templates/xiaoheihe_card.html.jinja2",
+        "nonebot_plugin_media_parser/templates/github_readme.css",
+        "nonebot_plugin_media_parser/templates/github_readme.html.jinja2",
         "nonebot_plugin_media_parser/resources/fonts.json",
     }
     assert expected <= names

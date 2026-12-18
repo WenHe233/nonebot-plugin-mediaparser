@@ -1,14 +1,14 @@
 [project]
 name = "nonebot-plugin-media-parser"
 version = "1.0.1"
-description = "Nonebot2 媒体解析插件 - 支持 Twitter/Pixiv/E-hentai/NGA/JM/Magnet 链接解析"
+description = "Nonebot2 媒体解析插件 - 支持 Twitter/Pixiv/E-hentai/NGA/JM/Magnet/小红书/小黑盒/GitHub 链接解析"
 authors = [
     {name = "Wen_He"}
 ]
 license = {text = "MIT"}
 readme = "README.md"
 requires-python = ">=3.10"
-keywords = ["nonebot", "nonebot2", "plugin", "telegram", "twitter", "pixiv", "ehentai", "nga", "jm", "magnet", "media"]
+keywords = ["nonebot", "nonebot2", "plugin", "telegram", "twitter", "pixiv", "ehentai", "nga", "jm", "magnet", "xiaohongshu", "xiaoheihe", "github", "media"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",

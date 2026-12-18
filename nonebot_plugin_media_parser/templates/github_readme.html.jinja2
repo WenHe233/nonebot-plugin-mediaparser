@@ -1,0 +1,40 @@
+{% autoescape true %}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <style>{{ fonts_css | safe }}</style>
+    <link rel="stylesheet" href="github_readme.css">
+</head>
+<body>
+    <div class="gh-readme-card">
+        <div class="gh-header">
+            <div class="gh-header-left">
+                <span class="gh-badge">GitHub</span>
+                <span class="gh-repo-name">{{ repo_title }}</span>
+                {% if branch %}
+                <span class="gh-branch">{{ branch }}</span>
+                {% endif %}
+            </div>
+            <span class="gh-file-label">README</span>
+        </div>
+
+        <div class="gh-body-wrap{% if truncated %} is-truncated{% endif %}"{% if body_max_height %} style="max-height: {{ body_max_height }}px; overflow: hidden;"{% endif %}>
+            <article class="markdown-body{% if is_plain_readme %} is-plain{% endif %}">
+                {{ readme_html | safe }}
+            </article>
+        </div>
+
+        {% if truncated %}
+        <div class="gh-truncated-banner">
+            ··· README 内容较长，已截断展示 · 完整内容请访问原仓库 ···
+        </div>
+        {% endif %}
+
+        <div class="gh-footer">
+            <span class="gh-url">🔗 {{ url }}</span>
+        </div>
+    </div>
+</body>
+</html>
+{% endautoescape %}

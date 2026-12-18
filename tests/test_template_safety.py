@@ -21,7 +21,17 @@ class RenderedDocument(HTMLParser):
         self.text.append(data)
 
 
-@pytest.mark.parametrize("template", ["card", "nga_card", "twitter_card"])
+@pytest.mark.parametrize(
+    "template",
+    [
+        "card",
+        "nga_card",
+        "twitter_card",
+        "xiaohongshu_card",
+        "xiaoheihe_card",
+        "github_readme",
+    ],
+)
 def test_template_escapes_untrusted_fields_without_environment_autoescape(template):
     environment = Environment(
         loader=FileSystemLoader(
@@ -62,6 +72,21 @@ def test_template_escapes_untrusted_fields_without_environment_autoescape(templa
         media_count=0,
         reply_chain=[{**nested_tweet, "quote_tweet": nested_tweet}],
         quote_tweet=nested_tweet,
+        preview_images=[image_url],
+        total_images=1,
+        note_type="image",
+        ip_location=attack,
+        likes="10",
+        collects="5",
+        comments="2",
+        favours="3",
+        replies_count="2",
+        repo_title=attack,
+        branch=attack,
+        readme_html=safe_body,
+        is_plain_readme=False,
+        truncated=True,
+        body_max_height=1000,
         fonts_css='@font-face { font-family: "Internal Font"; }',
     )
     document = RenderedDocument(rendered)
@@ -69,7 +94,8 @@ def test_template_escapes_untrusted_fields_without_environment_autoescape(templa
     assert not any(tag == "script" for tag, _ in document.elements)
     assert not any("onerror" in attrs for _, attrs in document.elements)
     assert any(attack in text for text in document.text)
-    assert any(attrs.get("src") == image_url for _, attrs in document.elements)
+    if template != "github_readme":
+        assert any(attrs.get("src") == image_url for _, attrs in document.elements)
     assert any(attrs.get("class") == "validated-body" for _, attrs in document.elements)
     assert '@font-face { font-family: "Internal Font"; }' in rendered
     if template == "twitter_card":

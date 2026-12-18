@@ -1,0 +1,248 @@
+/* 小黑盒卡片样式 - 深色游戏社区主题（参照 NGA 图文混排布局） */
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+}
+
+body {
+    font-family: var(--media-parser-fonts, "Segoe UI", "Microsoft YaHei", sans-serif);
+    background: transparent;
+}
+
+.xhh-card {
+    width: auto;
+    background: #14161a;
+    color: #e4e7ec;
+    border-left: 3px solid #38bdf8;
+    position: relative;
+    min-height: 100vh;
+}
+
+.xhh-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 12px 16px;
+    background: #1c2026;
+    border-bottom: 1px solid #2b313a;
+}
+
+.xhh-logo {
+    font-size: 15px;
+    font-weight: 700;
+    color: #38bdf8;
+    letter-spacing: 1px;
+}
+
+.xhh-forum {
+    font-size: 12px;
+    color: #94a3b8;
+    background: #252b34;
+    padding: 2px 8px;
+    border-radius: 4px;
+}
+
+.xhh-title {
+    padding: 14px 16px 8px;
+    font-size: 17px;
+    font-weight: 600;
+    color: #f8fafc;
+    line-height: 1.5;
+    word-break: break-word;
+}
+
+.xhh-author {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    padding: 4px 16px 12px;
+    gap: 8px;
+}
+
+.xhh-avatar {
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: #2c333f;
+    flex-shrink: 0;
+    overflow: hidden;
+}
+
+.xhh-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.xhh-avatar-initial {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: #1d4ed8;
+    color: #f8fafc;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1;
+}
+
+.xhh-username {
+    font-size: 13px;
+    color: #7dd3fc;
+    font-weight: 500;
+}
+
+.xhh-time {
+    font-size: 12px;
+    color: #64748b;
+}
+
+.xhh-content {
+    padding: 0 16px 14px;
+    font-size: 14px;
+    line-height: 1.7;
+    color: #cbd5e1;
+    word-break: break-word;
+}
+
+.xhh-content p {
+    margin-bottom: 8px;
+}
+
+.xhh-content p:last-child {
+    margin-bottom: 0;
+}
+
+.xhh-content h3,
+.xhh-content h4 {
+    font-size: 15px;
+    font-weight: 600;
+    color: #f1f5f9;
+    margin: 12px 0 6px;
+}
+
+.xhh-content .xhh-inline-img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 6px;
+    margin: 8px 0;
+    background: #1f242c;
+}
+
+.xhh-image-placeholder {
+    display: inline-block;
+    margin: 4px 0;
+    padding: 5px 9px;
+    border: 1px dashed #475569;
+    border-radius: 4px;
+    color: #94a3b8;
+    font-size: 12px;
+}
+
+.xhh-quote {
+    border-left: 3px solid #38bdf8;
+    padding: 6px 10px;
+    margin: 8px 0;
+    color: #94a3b8;
+    font-size: 13px;
+    background: rgba(56, 189, 248, 0.08);
+    border-radius: 0 4px 4px 0;
+}
+
+.xhh-code {
+    background: #0d1117;
+    border: 1px solid #2b313a;
+    border-radius: 4px;
+    padding: 8px 12px;
+    font-family: "Consolas", "Courier New", var(--media-parser-fonts, monospace);
+    font-size: 12px;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    display: block;
+    margin: 8px 0;
+    color: #e2e8f0;
+}
+
+.xhh-list {
+    padding-left: 20px;
+    margin: 6px 0;
+}
+
+.xhh-list li {
+    margin-bottom: 4px;
+}
+
+.xhh-link {
+    color: #38bdf8;
+    text-decoration: underline;
+}
+
+.xhh-tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 0 16px 12px;
+}
+
+.xhh-tag {
+    font-size: 11px;
+    color: #7dd3fc;
+    background: rgba(56, 189, 248, 0.14);
+    padding: 2px 8px;
+    border-radius: 4px;
+}
+
+.translation {
+    background: rgba(56, 189, 248, 0.08);
+    border-left: 3px solid #38bdf8;
+    padding: 8px 12px;
+    border-radius: 0 6px 6px 0;
+}
+
+.translation-label {
+    display: inline-block;
+    font-size: 11px;
+    color: #7dd3fc;
+    margin-bottom: 4px;
+}
+
+.xhh-title.translated {
+    font-size: 15px;
+    color: #cbd5e1;
+    padding: 0;
+}
+
+.xhh-content.translated {
+    padding: 0;
+    color: #94a3b8;
+    white-space: pre-wrap;
+}
+
+.xhh-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 16px;
+    border-top: 1px solid #242933;
+    background: #101216;
+    font-size: 12px;
+    color: #64748b;
+}
+
+.xhh-stats {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-shrink: 0;
+    color: #94a3b8;
+}
+
+.xhh-url {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    max-width: 240px;
+}

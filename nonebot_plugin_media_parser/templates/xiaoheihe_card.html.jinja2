@@ -1,0 +1,84 @@
+{% autoescape true %}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <style>{{ fonts_css | safe }}</style>
+    <link rel="stylesheet" href="xiaoheihe_card.css">
+</head>
+<body>
+    <div class="xhh-card">
+        <div class="xhh-header">
+            <span class="xhh-logo">小黑盒</span>
+            {% if forum_name %}
+            <span class="xhh-forum">{{ forum_name }}</span>
+            {% endif %}
+        </div>
+
+        {% if title %}
+        <div class="xhh-title">{{ title }}</div>
+        {% endif %}
+
+        {% if translated_title %}
+        <div class="translation" style="margin: 0 16px 8px;">
+            <span class="translation-label">🌐 翻译</span>
+            <div class="xhh-title translated">{{ translated_title }}</div>
+        </div>
+        {% endif %}
+
+        <div class="xhh-author">
+            {% if user_avatar %}
+            <div class="xhh-avatar">
+                <img src="{{ user_avatar }}" alt="">
+            </div>
+            {% else %}
+            <div class="xhh-avatar xhh-avatar-initial">
+                {{ (author | default("?", true) | trim)[:1] or "?" }}
+            </div>
+            {% endif %}
+            <span class="xhh-username">{{ author }}</span>
+            {% if date %}
+            <span class="xhh-time">{{ date }}</span>
+            {% endif %}
+            {% if ip_location %}
+            <span class="xhh-time">· {{ ip_location }}</span>
+            {% endif %}
+        </div>
+
+        {% if text %}
+        <div class="xhh-content">{{ text | safe }}</div>
+        {% endif %}
+
+        {% if translated_text %}
+        <div class="translation" style="margin: 0 16px 14px;">
+            <span class="translation-label">🌐 翻译</span>
+            <div class="xhh-content translated">{{ translated_text }}</div>
+        </div>
+        {% endif %}
+
+        {% if tags %}
+        <div class="xhh-tags">
+            {% for tag in tags[:6] %}
+            <span class="xhh-tag">#{{ tag }}</span>
+            {% endfor %}
+        </div>
+        {% endif %}
+
+        <div class="xhh-footer">
+            <div class="xhh-stats">
+                {% if likes %}
+                <span>👍 {{ likes }}</span>
+                {% endif %}
+                {% if favours %}
+                <span>⭐ {{ favours }}</span>
+                {% endif %}
+                {% if replies_count %}
+                <span>💬 {{ replies_count }}</span>
+                {% endif %}
+            </div>
+            <span class="xhh-url">🔗 {{ url }}</span>
+        </div>
+    </div>
+</body>
+</html>
+{% endautoescape %}

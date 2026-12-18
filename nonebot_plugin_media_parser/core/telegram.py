@@ -1099,8 +1099,9 @@ async def dispatch_telegram_units(
         media_group_cache=media_group_cache,
     )
     if result.status != "success":
+        safe_resource = resource_id.split("?", 1)[0][:64]
         logger.warning(
-            f"[Telegram] 发送未完成: platform={platform}, resource={resource_id[:64]}, "
+            f"[Telegram] 发送未完成: platform={platform}, resource={safe_resource}, "
             f"status={result.status}, sent={result.sent}, "
             f"failed={result.failed}, unknown={result.unknown}"
         )

@@ -1,6 +1,6 @@
 # Nonebot 媒体解析插件
 
-自动解析 Twitter、Pixiv、E-hentai、NGA、JM、Magnet 链接，生成预览卡片并发送媒体文件。原生支持 **OneBot V11（QQ）** 与 **Telegram Bot** 双适配器。
+自动解析 Twitter、Pixiv、E-hentai、NGA、JM、Magnet、小红书、小黑盒、GitHub 链接，生成预览卡片并发送媒体文件。原生支持 **OneBot V11（QQ）** 与 **Telegram Bot** 双适配器。
 
 ## 功能特性
 
@@ -11,6 +11,9 @@
 - 💬 **NGA 解析**：支持帖子解析，显示首楼内容、附件图片，NGA 风格深色卡片
 - 🈲 **JM 解析**：支持 `jm123456` 与专辑链接解析，返回封面、标题、标签，并单独发送标题文本
 - 🧲 **Magnet 解析**：通过 [whatslink.info](https://whatslink.info) 查询资源名/大小/文件数，并将多张内容截图合成一张自适应网格图发送
+- 📕 **小红书解析**：免登录优先解析图文/视频主贴（支持 `xhslink.com` 短链与分享详情链），配备小红书专属深色卡片并发送全套原图/视频
+- 🎮 **小黑盒解析**：免登录优先解析社区主贴（支持分享链与帖子直链），参照 NGA 风格渲染深色图文混排卡片并还原原图发送
+- 🐙 **GitHub 解析**：免登录解析仓库主页（含 `/tree/<分支>`）与 `/releases` 链接，返回官方 OpenGraph 预览图 + 深色 GitHub 风格 README 图片（支持高度上限渐隐截断）
 - 🖼️ **预览卡片**：各平台专属模板 + 通用模板，自适应宽度
 - 🌐 **翻译功能**：支持手动翻译与自动翻译，按平台独立开关，兼容 OpenAI 接口
 - 📝 **图片翻译**：链接附带“翻译图片”，或附图、回复图片/相册/合并转发记录触发，按图片编号返回译文
@@ -183,6 +186,9 @@ MEDIA_PARSER_EHENTAI_ENABLED=false
 MEDIA_PARSER_NGA_ENABLED=true
 MEDIA_PARSER_JM_ENABLED=false
 MEDIA_PARSER_MAGNET_ENABLED=true
+MEDIA_PARSER_XIAOHONGSHU_ENABLED=true
+MEDIA_PARSER_XIAOHEIHE_ENABLED=true
+MEDIA_PARSER_GITHUB_ENABLED=true
 
 # 群组控制（QQ 与 Telegram 独立配置；Telegram 群组使用负数 chat_id，如 -1001234567890）
 MEDIA_PARSER_GROUP_MODE=blacklist
@@ -216,6 +222,10 @@ MEDIA_PARSER_PIXIV_MIRROR=i.pixiv.re
 MEDIA_PARSER_EHENTAI_COOKIES=
 # 公开帖可留空；登录可见或权限帖需要。HTTP 图片回退始终不携带 Cookie。
 MEDIA_PARSER_NGA_COOKIES=
+# 可选兜底凭证，默认留空即可免登录解析
+MEDIA_PARSER_XIAOHONGSHU_COOKIES=
+MEDIA_PARSER_XIAOHEIHE_COOKIES=
+MEDIA_PARSER_GITHUB_TOKEN=
 
 # 翻译设置
 MEDIA_PARSER_TRANSLATE_ENABLED=false
@@ -224,6 +234,8 @@ MEDIA_PARSER_TRANSLATE_PIXIV=true
 MEDIA_PARSER_TRANSLATE_EHENTAI=true
 MEDIA_PARSER_TRANSLATE_NGA=false
 MEDIA_PARSER_TRANSLATE_JM=true
+MEDIA_PARSER_TRANSLATE_XIAOHONGSHU=false
+MEDIA_PARSER_TRANSLATE_XIAOHEIHE=false
 MEDIA_PARSER_TRANSLATE_API_BASE=https://api.openai.com/v1
 MEDIA_PARSER_TRANSLATE_API_KEY=
 MEDIA_PARSER_TRANSLATE_MODEL=gpt-4o-mini
@@ -240,12 +252,18 @@ MEDIA_PARSER_AUTO_TRANSLATE_PIXIV=true
 MEDIA_PARSER_AUTO_TRANSLATE_EHENTAI=true
 MEDIA_PARSER_AUTO_TRANSLATE_NGA=false
 MEDIA_PARSER_AUTO_TRANSLATE_JM=true
+MEDIA_PARSER_AUTO_TRANSLATE_XIAOHONGSHU=false
+MEDIA_PARSER_AUTO_TRANSLATE_XIAOHEIHE=false
 MEDIA_PARSER_AUTO_TRANSLATE_MIN_CHARS=20
 
 # Magnet 解析（whatslink.info）
 MEDIA_PARSER_MAGNET_API_BASE=https://whatslink.info/api/v1/link
 MEDIA_PARSER_MAGNET_MAX_SCREENSHOTS=6
 MEDIA_PARSER_MAGNET_GRID_MAX_WIDTH=1600
+
+# GitHub 仓库解析
+MEDIA_PARSER_GITHUB_README_MAX_HEIGHT=4500
+MEDIA_PARSER_GITHUB_README_WIDTH=840
 
 # 速率限制（支持 QQ 与 Telegram 独立豁免用户名单与群名单）
 MEDIA_PARSER_RATE_LIMIT_ENABLED=true
@@ -273,6 +291,9 @@ MEDIA_PARSER_RATE_LIMIT_PER_MESSAGE_MSG="单条消息最多解析 {limit} 个链
 - **NGA**：`https://bbs.nga.cn/read.php?tid=12345678`（支持 ngabbs.com / nga.178.com）
 - **JM**：`jm123456` 或 `https://18comic.xxx/album/123456`（支持大小写 `JM`）
 - **Magnet**：`magnet:?xt=urn:btih:<hash>...`，调用 [whatslink.info](https://whatslink.info) 获取资源信息与内容截图，返回卡片 + 自适应网格拼图
+- **小红书**：`https://xhslink.com/...`、`https://www.xiaohongshu.com/explore/...`、`https://www.xiaohongshu.com/discovery/item/...`（建议携带分享参数 `xsec_token`，免登录优先，风控时可按需配置 `MEDIA_PARSER_XIAOHONGSHU_COOKIES`）
+- **小黑盒**：`https://api.xiaoheihe.cn/v3/bbs/app/api/web/share?link_id=...`、`https://www.xiaoheihe.cn/app/bbs/link/...`（免登录优先，高频频控时可按需配置 `MEDIA_PARSER_XIAOHEIHE_COOKIES`）
+- **GitHub**：`https://github.com/owner/repo`、`https://github.com/owner/repo/tree/branch`、`https://github.com/owner/repo/releases`（免登录返回官方 OpenGraph 预览图 + 深色风格 README 图片，支持 `MEDIA_PARSER_GITHUB_README_MAX_HEIGHT` 高度截断，可直接配合 `翻译图片` 翻译 README 图片）
 
 ### Pixiv 成人内容
 
@@ -398,7 +419,10 @@ nonebot-plugin-mediaparser/
     │   ├── ehentai.py              # E-hentai 解析器
     │   ├── nga.py                  # NGA 解析器
     │   ├── jm.py                   # JM 解析器
-    │   └── magnet.py               # Magnet 解析器（whatslink.info）
+    │   ├── magnet.py               # Magnet 解析器（whatslink.info）
+    │   ├── xiaohongshu.py          # 小红书解析器
+    │   ├── xiaoheihe.py            # 小黑盒解析器
+    │   └── github.py               # GitHub 仓库与 README 解析器
     ├── models/
     │   └── media.py                # MediaInfo / MediaFile 数据模型
     ├── resources/
@@ -409,14 +433,23 @@ nonebot-plugin-mediaparser/
     │   ├── twitter_card.html.jinja2 # Twitter 专用模板
     │   ├── twitter_card.css
     │   ├── nga_card.html.jinja2    # NGA 专用模板
-    │   └── nga_card.css
+    │   ├── nga_card.css
+    │   ├── xiaohongshu_card.html.jinja2 # 小红书专用模板
+    │   ├── xiaohongshu_card.css
+    │   ├── xiaoheihe_card.html.jinja2 # 小黑盒专用模板
+    │   ├── xiaoheihe_card.css
+    │   ├── github_readme.html.jinja2 # GitHub 深色 README 模板
+    │   └── github_readme.css
     └── utils/
+        ├── github_html.py          # GitHub 页面提取与 README HTML 白名单清洗
         ├── http_client.py          # 共享 HTTP 客户端封装
         ├── images.py               # 图像缩放、校验与横向拼接
         ├── nga_content.py          # NGA BBCode 标签解析
+        ├── remote_media.py         # SSRF 安全校验与流式媒体抓取
         ├── text.py                 # 文本清理与字符统计
         ├── twitter_context.py      # Twitter 引用/转推/回复上下文展开
-        └── video.py                # MP4 → GIF 转换
+        ├── video.py                # MP4 → GIF 转换
+        └── xiaoheihe_content.py    # 小黑盒图文混排富文本安全解析
 ```
 
 ## 添加新平台解析

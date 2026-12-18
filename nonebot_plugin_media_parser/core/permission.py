@@ -97,6 +97,9 @@ class PermissionChecker:
             "nga": self.config.media_parser_nga_enabled,
             "jm": self.config.media_parser_jm_enabled,
             "magnet": self.config.media_parser_magnet_enabled,
+            "xiaohongshu": self.config.media_parser_xiaohongshu_enabled,
+            "xiaoheihe": self.config.media_parser_xiaoheihe_enabled,
+            "github": self.config.media_parser_github_enabled,
         }
         return platform_config_map.get(platform, False)
 
@@ -116,6 +119,8 @@ class PermissionChecker:
             "ehentai": self.config.media_parser_translate_ehentai,
             "nga": self.config.media_parser_translate_nga,
             "jm": self.config.media_parser_translate_jm,
+            "xiaohongshu": self.config.media_parser_translate_xiaohongshu,
+            "xiaoheihe": self.config.media_parser_translate_xiaoheihe,
         }
         return translate_config_map.get(platform, False)
 
@@ -135,5 +140,7 @@ class PermissionChecker:
             "ehentai": self.config.media_parser_auto_translate_ehentai,
             "nga": self.config.media_parser_auto_translate_nga,
             "jm": self.config.media_parser_auto_translate_jm,
+            "xiaohongshu": self.config.media_parser_auto_translate_xiaohongshu,
+            "xiaoheihe": self.config.media_parser_auto_translate_xiaoheihe,
         }
         return auto_translate_config_map.get(platform, False)

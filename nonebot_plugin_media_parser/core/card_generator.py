@@ -5,14 +5,17 @@
 """
 
 import base64
+import io
 import re
 from datetime import datetime
 from pathlib import Path
 
 from nonebot import logger, require
+from PIL import Image
 
 from ..config import get_config
 from ..models.media import MediaInfo
+from ..utils.remote_media import DEFAULT_USER_AGENT, fetch_image_bytes
 from ..utils.text import html_to_plain_text
 from ..utils.twitter_context import iter_twitter_contexts
 from .font_manager import get_font_manager
@@ -42,6 +45,9 @@ class CardGenerator:
         "nga": "#6b8e23",
         "jm": "#f05b72",
         "magnet": "#8a2be2",
+        "xiaohongshu": "#ff2442",
+        "xiaoheihe": "#38bdf8",
+        "github": "#238636",
     }
 
     # 平台显示名称
@@ -52,6 +58,9 @@ class CardGenerator:
         "nga": "NGA",
         "jm": "JM",
         "magnet": "MAGNET",
+        "xiaohongshu": "小红书",
+        "xiaoheihe": "小黑盒",
+        "github": "GITHUB",
     }
 
     def __init__(self):
@@ -102,14 +111,28 @@ class CardGenerator:
 
         collect(
             {key: getattr(media_info, key, None) for key in fields},
-            nga_html=media_info.platform == "nga",
+            nga_html=media_info.platform in {"nga", "xiaoheihe", "github"},
         )
+        if isinstance(media_info.extra, dict):
+            for extra_key in ("forum_name", "ip_location", "branch", "repo_description", "readme_plain_text"):
+                extra_val = media_info.extra.get(extra_key)
+                if isinstance(extra_val, str) and extra_val:
+                    values.append(extra_val)
         for context in iter_twitter_contexts(media_info):
             collect(context)
         # 模板固定文字也会使用字体，例如日期、翻译标签和预览说明。
         values.append("年月日回复翻译媒体预览图片视频阅读点赞转发来自评分未知")
         values.append("引用转推这条推文暂时无法读取还有上下文未展开请查看原推重复已停止回复")
-        values.append({"twitter": "🔗", "nga": "💬🔗"}.get(media_info.platform, "👤📎🔗⭐❤️👁️🔁"))
+        values.append("小红书小黑盒图文张笔记收藏评论内容较长已截断展示完整请访问原仓库")
+        values.append(
+            {
+                "twitter": "🔗",
+                "nga": "💬🔗",
+                "xiaohongshu": "🎬🖼️📝❤️⭐💬🔗",
+                "xiaoheihe": "👍⭐💬🔗",
+                "github": "📄🔗ℹ️💡❗⚠️🛑",
+            }.get(media_info.platform, "👤📎🔗⭐❤️👁️🔁")
+        )
         return "\n".join(values)
 
     async def generate(
@@ -129,6 +152,10 @@ class CardGenerator:
         返回:
             卡片图片的 bytes (PNG)
         """
+        # GitHub 平台直接返回官方 OpenGraph 预览图（失败时降级到通用卡片）
+        if media_info.platform == "github":
+            return await self._generate_github_preview(media_info)
+
         fonts_css = await self._ensure_fonts(self._visible_text(media_info))
         # 推特平台使用专用模板
         if media_info.platform == "twitter":
@@ -139,6 +166,14 @@ class CardGenerator:
         # NGA 平台使用专用模板
         if media_info.platform == "nga":
             return await self._generate_nga(media_info, fonts_css=fonts_css)
+
+        # 小红书平台使用专用模板
+        if media_info.platform == "xiaohongshu":
+            return await self._generate_xiaohongshu(media_info, fonts_css=fonts_css)
+
+        # 小黑盒平台使用专用模板
+        if media_info.platform == "xiaoheihe":
+            return await self._generate_xiaoheihe(media_info, fonts_css=fonts_css)
 
         # 其他平台使用通用模板
         return await self._generate_generic(media_info, preview_image_url, fonts_css=fonts_css)
@@ -353,6 +388,195 @@ class CardGenerator:
             wait=3,
         )
         return pic
+
+    async def _generate_xiaohongshu(
+        self, media_info: MediaInfo, *, fonts_css: str = ""
+    ) -> bytes:
+        """生成小红书专用深色卡片"""
+        extra = media_info.extra if isinstance(media_info.extra, dict) else {}
+        preview_images = extra.get("preview_images")
+        if not isinstance(preview_images, list):
+            preview_images = [media_info.thumbnail] if media_info.thumbnail else []
+
+        template_data = {
+            "title": media_info.title,
+            "author": media_info.author,
+            "user_avatar": media_info.user_avatar,
+            "description": self._highlight_text(media_info.description),
+            "date": media_info.date,
+            "ip_location": str(extra.get("ip_location") or ""),
+            "note_type": str(extra.get("note_type") or "image"),
+            "preview_images": preview_images,
+            "total_images": int(extra.get("total_images") or len(preview_images)),
+            "likes": self._format_number(media_info.likes),
+            "collects": self._format_number(extra.get("collected_count")),
+            "comments": self._format_number(media_info.replies_count),
+            "tags": media_info.tags[:8],
+            "url": media_info.url,
+            "translated_title": media_info.translated_title,
+            "translated_description": media_info.translated_description,
+            "fonts_css": fonts_css,
+        }
+
+        pic = await template_to_pic(
+            template_path=str(self.template_path),
+            template_name="xiaohongshu_card.html.jinja2",
+            templates=template_data,
+            pages={
+                "viewport": {"width": 500, "height": 10},
+                "base_url": (self.template_path / "xiaohongshu_card.html.jinja2")
+                .resolve()
+                .as_uri(),
+            },
+            wait=2,
+        )
+        return pic
+
+    async def _generate_xiaoheihe(
+        self, media_info: MediaInfo, *, fonts_css: str = ""
+    ) -> bytes:
+        """生成小黑盒专用深色图文混排卡片"""
+        extra = media_info.extra if isinstance(media_info.extra, dict) else {}
+        forum_name = str(extra.get("forum_name") or (media_info.tags[0] if media_info.tags else ""))
+
+        template_data = {
+            "title": media_info.title,
+            "author": media_info.author,
+            "user_avatar": media_info.user_avatar,
+            "text": media_info.description,
+            "date": media_info.date,
+            "ip_location": str(extra.get("ip_location") or ""),
+            "forum_name": forum_name,
+            "likes": self._format_number(media_info.likes),
+            "favours": self._format_number(extra.get("favour_count")),
+            "replies_count": self._format_number(media_info.replies_count),
+            "tags": media_info.tags[:6],
+            "url": media_info.url,
+            "translated_title": media_info.translated_title,
+            "translated_text": media_info.translated_description,
+            "fonts_css": fonts_css,
+        }
+
+        pic = await template_to_pic(
+            template_path=str(self.template_path),
+            template_name="xiaoheihe_card.html.jinja2",
+            templates=template_data,
+            pages={
+                "viewport": {"width": 480, "height": 10},
+                "base_url": (self.template_path / "xiaoheihe_card.html.jinja2")
+                .resolve()
+                .as_uri(),
+            },
+            wait=2,
+        )
+        return pic
+
+    async def _generate_github_preview(self, media_info: MediaInfo) -> bytes:
+        """获取 GitHub 官方 OpenGraph 预览图；若下载失败则降级为通用卡片。"""
+        config = get_config()
+        extra = media_info.extra if isinstance(media_info.extra, dict) else {}
+        og_url = str(extra.get("og_image_url") or media_info.thumbnail or "").strip()
+
+        if og_url:
+            fetched = await fetch_image_bytes(
+                og_url,
+                headers={"User-Agent": DEFAULT_USER_AGENT},
+                timeout=config.media_parser_timeout,
+                proxy=config.media_parser_proxy or None,
+                max_bytes=15 * 1024 * 1024,
+                allow_http=False,
+                allowed_suffixes=("githubassets.com", "githubusercontent.com", "github.com"),
+            )
+            if fetched is not None:
+                if fetched.mime_type in {"image/png", "image/jpeg"}:
+                    return fetched.data
+                try:
+                    with Image.open(io.BytesIO(fetched.data)) as img:
+                        buf = io.BytesIO()
+                        img.convert("RGBA").save(buf, format="PNG")
+                        return buf.getvalue()
+                except Exception:
+                    return fetched.data
+
+        logger.warning("[CardGenerator] GitHub 官方预览图获取失败，降级使用通用卡片")
+        fallback_info = media_info.model_copy(
+            update={"description": str(extra.get("repo_description") or "")}
+        )
+        fonts_css = await self._ensure_fonts(self._visible_text(fallback_info))
+        return await self._generate_generic(fallback_info, preview_image_url=None, fonts_css=fonts_css)
+
+    async def generate_github_readme(self, media_info: MediaInfo) -> bytes:
+        """渲染 GitHub 深色风格 README 图片，超出配置最大高度时渐隐截断并提示。"""
+        config = get_config()
+        width = int(config.media_parser_github_readme_width)
+        max_height = int(config.media_parser_github_readme_max_height)
+        scale = 1.5
+        fonts_css = await self._ensure_fonts(self._visible_text(media_info))
+
+        extra = media_info.extra if isinstance(media_info.extra, dict) else {}
+        base_template_data = {
+            "repo_title": media_info.title,
+            "branch": str(extra.get("branch") or ""),
+            "readme_html": media_info.description,
+            "is_plain_readme": bool(extra.get("is_plain_readme")),
+            "url": media_info.url,
+            "fonts_css": fonts_css,
+        }
+        base_url = (self.template_path / "github_readme.html.jinja2").resolve().as_uri()
+
+        # 首次渲染：施加安全 CSS 上限以防超长 README 撑爆 Chromium；有 max_height 时留出余量检测溢出
+        hard_css_cap = 16000
+        first_body_cap = (
+            min(hard_css_cap, int((max_height + 240) / scale))
+            if max_height > 0
+            else hard_css_cap
+        )
+        pic = await template_to_pic(
+            template_path=str(self.template_path),
+            template_name="github_readme.html.jinja2",
+            templates={
+                **base_template_data,
+                "truncated": False,
+                "body_max_height": first_body_cap,
+            },
+            pages={
+                "viewport": {"width": width, "height": 10},
+                "base_url": base_url,
+            },
+            wait=2,
+            device_scale_factor=scale,
+        )
+
+        if max_height <= 0:
+            return pic
+
+        try:
+            with Image.open(io.BytesIO(pic)) as img:
+                rendered_height = img.height
+        except Exception:
+            return pic
+
+        if rendered_height <= max_height:
+            return pic
+
+        # 超过上限：启用底部渐隐与截断提示重新渲染（预留充足顶栏/横幅/底栏高度，保证成品 <= max_height）
+        chrome_css = 190 if width >= 600 else 220
+        truncated_body_cap = max(80, int(max_height / scale) - chrome_css)
+        return await template_to_pic(
+            template_path=str(self.template_path),
+            template_name="github_readme.html.jinja2",
+            templates={
+                **base_template_data,
+                "truncated": True,
+                "body_max_height": truncated_body_cap,
+            },
+            pages={
+                "viewport": {"width": width, "height": 10},
+                "base_url": base_url,
+            },
+            wait=2,
+            device_scale_factor=scale,
+        )
 
     @staticmethod
     def _format_number(num: int | str | None) -> str:

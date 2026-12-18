@@ -1,0 +1,112 @@
+{% autoescape true %}
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <style>{{ fonts_css | safe }}</style>
+    <link rel="stylesheet" href="xiaohongshu_card.css">
+</head>
+<body>
+    <div class="xhs-card">
+        <div class="xhs-header">
+            <span class="xhs-logo">小红书</span>
+            <span class="xhs-type-badge">
+                {% if note_type == "video" %}
+                🎬 视频笔记
+                {% elif total_images > 0 %}
+                🖼️ 图文 · {{ total_images }} 张
+                {% else %}
+                📝 笔记
+                {% endif %}
+            </span>
+        </div>
+
+        {% if preview_images %}
+        <div class="xhs-media xhs-media-count-{{ [preview_images|length, 4]|min }}">
+            {% for img_src in preview_images[:4] %}
+            <div class="xhs-media-item">
+                <img src="{{ img_src }}" alt="">
+                {% if note_type == "video" and loop.first %}
+                <div class="xhs-play-badge">▶</div>
+                {% endif %}
+                {% if note_type != "video" and loop.last and total_images > (preview_images[:4]|length) %}
+                <div class="xhs-more-badge">+{{ total_images - (preview_images[:4]|length) }}</div>
+                {% endif %}
+            </div>
+            {% endfor %}
+        </div>
+        {% endif %}
+
+        <div class="xhs-body">
+            <div class="xhs-author">
+                {% if user_avatar %}
+                <div class="xhs-avatar">
+                    <img src="{{ user_avatar }}" alt="">
+                </div>
+                {% else %}
+                <div class="xhs-avatar xhs-avatar-initial">
+                    {{ (author | default("?", true) | trim)[:1] or "?" }}
+                </div>
+                {% endif %}
+                <div class="xhs-author-meta">
+                    <span class="xhs-username">{{ author }}</span>
+                    <div class="xhs-submeta">
+                        {% if date %}
+                        <span>{{ date }}</span>
+                        {% endif %}
+                        {% if ip_location %}
+                        <span>· {{ ip_location }}</span>
+                        {% endif %}
+                    </div>
+                </div>
+            </div>
+
+            {% if title %}
+            <h1 class="xhs-title">{{ title }}</h1>
+            {% endif %}
+
+            {% if translated_title %}
+            <div class="translation">
+                <span class="translation-label">🌐 翻译</span>
+                <div class="xhs-title translated">{{ translated_title }}</div>
+            </div>
+            {% endif %}
+
+            {% if description %}
+            <div class="xhs-desc">{{ description | safe }}</div>
+            {% endif %}
+
+            {% if translated_description %}
+            <div class="translation">
+                <span class="translation-label">🌐 翻译</span>
+                <div class="xhs-desc translated">{{ translated_description }}</div>
+            </div>
+            {% endif %}
+
+            {% if tags %}
+            <div class="xhs-tags">
+                {% for tag in tags[:8] %}
+                <span class="xhs-tag">#{{ tag }}</span>
+                {% endfor %}
+            </div>
+            {% endif %}
+        </div>
+
+        <div class="xhs-footer">
+            <div class="xhs-stats">
+                {% if likes %}
+                <span>❤️ {{ likes }}</span>
+                {% endif %}
+                {% if collects %}
+                <span>⭐ {{ collects }}</span>
+                {% endif %}
+                {% if comments %}
+                <span>💬 {{ comments }}</span>
+                {% endif %}
+            </div>
+            <span class="xhs-url">🔗 {{ url }}</span>
+        </div>
+    </div>
+</body>
+</html>
+{% endautoescape %}

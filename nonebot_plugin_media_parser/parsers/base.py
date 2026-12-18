@@ -17,6 +17,14 @@ class ContentRatingDisabledError(PermissionError):
         super().__init__(f"{rating_label} 未启用")
 
 
+class ParserUpstreamError(RuntimeError):
+    """上游平台返回明确业务错误（如频控、需登录、内容不存在等）。"""
+
+    def __init__(self, user_reason: str, detail: str | None = None):
+        self.user_reason = user_reason
+        super().__init__(detail or user_reason)
+
+
 class BaseParser(ABC):
     """解析器基类"""
 

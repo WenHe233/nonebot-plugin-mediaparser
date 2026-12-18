@@ -1,7 +1,7 @@
 """
 Nonebot 媒体解析插件
 
-自动解析 Twitter/Pixiv/E-hentai/NGA/JM/Magnet 链接，生成预览卡片并发送媒体文件
+自动解析 Twitter/Pixiv/E-hentai/NGA/JM/Magnet/小红书/小黑盒/GitHub 链接，生成预览卡片并发送媒体文件
 """
 
 import asyncio
@@ -66,12 +66,12 @@ from .core.telegram import (
 )
 from .core.translator import Translator
 from .models.media import MediaFile
-from .parsers.base import ContentRatingDisabledError
+from .parsers.base import ContentRatingDisabledError, ParserUpstreamError
 from .utils.images import compose_horizontal
 
 __plugin_meta__ = PluginMetadata(
     name="媒体解析器",
-    description="自动解析 Twitter/Pixiv/E-hentai/NGA/JM/Magnet 链接，生成预览卡片并发送媒体文件",
+    description="自动解析 Twitter/Pixiv/E-hentai/NGA/JM/Magnet/小红书/小黑盒/GitHub 链接，生成预览卡片并发送媒体文件",
     usage="直接发送支持的链接即可自动解析",
     type="application",
     homepage="https://github.com/WenHe233/nonebot-plugin-mediaparser",
@@ -211,6 +211,8 @@ def _safe_resource_id(platform: str, resource_id: str) -> str:
         return f"btih:{match.group(1)[:12]}" if match else "magnet"
     if platform == "ehentai":
         return resource_id.split("/", 1)[0][:32]
+    if platform == "xiaohongshu":
+        return resource_id.split("?", 1)[0][:64]
     return resource_id[:64]
 
 
@@ -219,6 +221,8 @@ def _failure_reason(exc: Exception | None) -> str:
         return "没有可发送内容"
     if isinstance(exc, ContentRatingDisabledError):
         return f"{exc.rating_label} 未启用"
+    if isinstance(exc, ParserUpstreamError):
+        return exc.user_reason
     if isinstance(exc, (asyncio.TimeoutError, TimeoutError, httpx.TimeoutException)):
         return "请求超时"
     if isinstance(exc, httpx.HTTPStatusError):
@@ -241,6 +245,9 @@ def _format_failure_notice(failures: list[tuple[str, str]]) -> str:
         "nga": "NGA",
         "jm": "JM",
         "magnet": "Magnet",
+        "xiaohongshu": "小红书",
+        "xiaoheihe": "小黑盒",
+        "github": "GitHub",
     }
     unique: list[str] = []
     seen: set[tuple[str, str]] = set()
