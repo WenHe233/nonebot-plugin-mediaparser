@@ -5,7 +5,7 @@ ARG CN_PYPI_INDEX_URL=https://mirrors.ustc.edu.cn/pypi/simple
 
 WORKDIR /build
 
-COPY pyproject.toml README.md ./
+COPY pyproject.toml README.md LICENSE ./
 COPY nonebot_plugin_media_parser ./nonebot_plugin_media_parser
 
 # 先构建 wheel，确保模板等包资源在 Docker 中也经过正式安装路径验证
