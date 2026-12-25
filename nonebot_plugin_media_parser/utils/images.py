@@ -1,17 +1,22 @@
-"""图片校验、模型输入准备和无缝横向拼接。"""
+"""图片校验、模型输入准备、卡片缩略图编码和无缝横向拼接。"""
 
+import base64
 import hashlib
 import io
 import math
 import warnings
 from dataclasses import dataclass
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, UnidentifiedImageError
 
 MAX_SOURCE_BYTES = 32 * 1024 * 1024
+MAX_PREVIEW_SOURCE_BYTES = 50 * 1024 * 1024
 MAX_PIXELS = 40_000_000
+MAX_PREVIEW_PIXELS = 64_000_000
 MAX_IMAGE_SIDE = 4096
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+_PREVIEW_SUPPORTED_FORMATS = frozenset({"JPEG", "PNG", "GIF", "WEBP", "BMP"})
+_DIRECT_INLINE_FORMATS = frozenset({"JPEG", "PNG", "WEBP"})
 
 
 @dataclass(frozen=True)
@@ -106,3 +111,85 @@ def compose_horizontal(images: list[bytes]) -> bytes:
     finally:
         for image in decoded:
             image.close()
+
+
+def make_card_preview_data_uri(
+    data: bytes,
+    *,
+    max_side: int = 1080,
+    max_raw_bytes: int = 512 * 1024,
+    quality: int = 85,
+) -> str | None:
+    """将图片字节转为适合卡片内联渲染的轻量化 data: URI（大图自动缩放转 JPEG，动图取首帧）。"""
+    if not data or len(data) > MAX_PREVIEW_SOURCE_BYTES:
+        return None
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", Image.DecompressionBombWarning)
+            with Image.open(io.BytesIO(data)) as source:
+                fmt = (source.format or "").upper()
+                if fmt not in _PREVIEW_SUPPORTED_FORMATS:
+                    return None
+                if source.width * source.height > MAX_PREVIEW_PIXELS:
+                    return None
+
+                orientation = source.getexif().get(274, 1)
+                if (
+                    fmt in _DIRECT_INLINE_FORMATS
+                    and len(data) <= max_raw_bytes
+                    and max(source.width, source.height) <= max_side
+                    and orientation in (None, 1)
+                ):
+                    mime = Image.MIME.get(fmt)
+                    if mime:
+                        encoded = base64.b64encode(data).decode("ascii")
+                        return f"data:{mime};base64,{encoded}"
+
+                source.seek(0)
+                source.load()
+                img = ImageOps.exif_transpose(source)
+                try:
+                    img.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+                    has_alpha = "A" in img.getbands() or (
+                        img.mode == "P" and "transparency" in img.info
+                    )
+                    if has_alpha:
+                        rgba = img.convert("RGBA")
+                        try:
+                            png_buf = io.BytesIO()
+                            rgba.save(png_buf, format="PNG", optimize=True)
+                            png_bytes = png_buf.getvalue()
+                            if len(png_bytes) <= max(max_raw_bytes, 1024 * 1024):
+                                encoded = base64.b64encode(png_bytes).decode("ascii")
+                                return f"data:image/png;base64,{encoded}"
+                            rgb = Image.new("RGB", rgba.size, (30, 30, 30))
+                            try:
+                                rgb.paste(rgba, mask=rgba.getchannel("A"))
+                                jpg_buf = io.BytesIO()
+                                rgb.save(jpg_buf, format="JPEG", quality=quality, optimize=True)
+                                encoded = base64.b64encode(jpg_buf.getvalue()).decode("ascii")
+                                return f"data:image/jpeg;base64,{encoded}"
+                            finally:
+                                rgb.close()
+                        finally:
+                            rgba.close()
+
+                    rgb = img.convert("RGB")
+                    try:
+                        jpg_buf = io.BytesIO()
+                        rgb.save(jpg_buf, format="JPEG", quality=quality, optimize=True)
+                        encoded = base64.b64encode(jpg_buf.getvalue()).decode("ascii")
+                        return f"data:image/jpeg;base64,{encoded}"
+                    finally:
+                        rgb.close()
+                finally:
+                    if img is not source:
+                        img.close()
+    except (
+        UnidentifiedImageError,
+        Image.DecompressionBombError,
+        Image.DecompressionBombWarning,
+        OSError,
+        ValueError,
+    ):
+        return None

@@ -14,6 +14,7 @@ from nonebot import logger
 
 from ..config import get_config
 from ..models.media import MediaFile, MediaInfo
+from ..utils.images import make_card_preview_data_uri
 from ..utils.remote_media import (
     FetchedImage,
     ImageFetchBudget,
@@ -26,6 +27,15 @@ from .base import BaseParser, ParserUpstreamError
 
 _XHS_REDIRECT_SUFFIXES = ("xhslink.com", "xhslink.cn", "xiaohongshu.com")
 _XHS_COOKIE_SUFFIXES = ("xiaohongshu.com",)
+_XHS_CLEAN_IMAGE_HOSTS = (
+    "sns-img-hw.xhscdn.com",
+    "sns-img-bd.xhscdn.com",
+    "sns-img-qc.xhscdn.com",
+    "ci.xiaohongshu.com",
+)
+_XHS_FILE_KEY_RE = re.compile(r"^[0-9A-Za-z_/-]+$")
+_XHS_SIGNED_PATH_RE = re.compile(r"^/(\d{10,14})/([0-9a-fA-F]{32})/(.+)$")
+_JS_CTOR_RE = re.compile(r"new\s+(Set|Map|Date)\s*\(")
 _XHS_SHORT_HOSTS = frozenset(
     {"xhslink.com", "www.xhslink.com", "m.xhslink.com", "xhslink.cn", "www.xhslink.cn", "m.xhslink.cn"}
 )
@@ -69,8 +79,8 @@ def _extract_balanced_js_object(source: str, start_idx: int) -> str | None:
     return None
 
 
-def _replace_js_undefined(raw: str) -> str:
-    """将 JS 对象字面量中的非字符串 undefined 替换为 JSON null。"""
+def _sanitize_js_state(raw: str) -> str:
+    """将 JS 对象字面量中的非 JSON 字面量/构造器（undefined、NaN、Infinity、new Set/Map/Date）转为合法 JSON。"""
     out: list[str] = []
     in_string = False
     escape_next = False
@@ -96,19 +106,81 @@ def _replace_js_undefined(raw: str) -> str:
             i += 1
             continue
 
-        if (
-            raw.startswith("undefined", i)
-            and (i == 0 or not (raw[i - 1].isalnum() or raw[i - 1] in "_$"))
-            and (i + 9 == length or not (raw[i + 9].isalnum() or raw[i + 9] in "_$"))
-        ):
-            out.append("null")
-            i += 9
-            continue
+        prev_is_ident = i > 0 and (raw[i - 1].isalnum() or raw[i - 1] in "_$")
+        if not prev_is_ident:
+            # 1. new Set(...) / new Map(...) / new Date(...)
+            if raw.startswith("new", i) and (
+                i + 3 < length and raw[i + 3].isspace()
+            ):
+                ctor_match = _JS_CTOR_RE.match(raw, i)
+                if ctor_match:
+                    ctor_name = ctor_match.group(1)
+                    j = ctor_match.end()
+                    paren_depth = 1
+                    sub_in_str = False
+                    sub_escape = False
+                    while j < length and paren_depth > 0:
+                        c2 = raw[j]
+                        if sub_in_str:
+                            if sub_escape:
+                                sub_escape = False
+                            elif c2 == "\\":
+                                sub_escape = True
+                            elif c2 == '"':
+                                sub_in_str = False
+                        else:
+                            if c2 == '"':
+                                sub_in_str = True
+                            elif c2 == "(":
+                                paren_depth += 1
+                            elif c2 == ")":
+                                paren_depth -= 1
+                        j += 1
+                    if ctor_name == "Set":
+                        out.append("[]")
+                    elif ctor_name == "Map":
+                        out.append("{}")
+                    else:
+                        out.append("null")
+                    i = j
+                    continue
+
+            # 2. -Infinity
+            if (
+                raw.startswith("-Infinity", i)
+                and (
+                    i + 9 == length
+                    or not (raw[i + 9].isalnum() or raw[i + 9] in "_$")
+                )
+            ):
+                out.append("null")
+                i += 9
+                continue
+
+            # 3. undefined / NaN / Infinity
+            matched_kw = False
+            for kw in ("undefined", "NaN", "Infinity"):
+                klen = len(kw)
+                if raw.startswith(kw, i) and (
+                    i + klen == length
+                    or not (raw[i + klen].isalnum() or raw[i + klen] in "_$")
+                ):
+                    out.append("null")
+                    i += klen
+                    matched_kw = True
+                    break
+            if matched_kw:
+                continue
 
         out.append(ch)
         i += 1
 
     return "".join(out)
+
+
+def _replace_js_undefined(raw: str) -> str:
+    """将 JS 对象字面量中的非标准 JSON 表达式（含 undefined / new Set 等）安全替换为合法 JSON。"""
+    return _sanitize_js_state(raw)
 
 
 def _parse_cn_count(value: object) -> int | None:
@@ -197,6 +269,88 @@ def _iter_str_candidates(value: object) -> list[str]:
     if isinstance(value, list):
         return [item for item in value if isinstance(item, str)]
     return []
+
+
+def _normalize_xhs_file_key(raw: object) -> str | None:
+    """校验并规范化小红书图片对象键（如 notes_pre_post/1040g...、spectrum/1040g...、1040g...）。"""
+    if not isinstance(raw, str):
+        return None
+    key = raw.strip().strip("/")
+    if not key or not _XHS_FILE_KEY_RE.fullmatch(key):
+        return None
+    segments = key.split("/")
+    if any(not seg or seg in {".", ".."} for seg in segments):
+        return None
+    return key
+
+
+def _extract_xhs_file_key_from_url(url: str) -> str | None:
+    """从小红书签名/带样式后缀的 CDN 图片链接中提取原始对象键，剥离时间戳签名与 !nd_dft_* 水印后缀。"""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    try:
+        parsed = urlparse(_upgrade_https(url))
+    except ValueError:
+        return None
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        return None
+    is_xhs_image_host = host == "ci.xiaohongshu.com" or (
+        host.endswith(".xhscdn.com")
+        and host.startswith(("sns-webpic-", "sns-img-", "sns-na-"))
+    )
+    if not is_xhs_image_host:
+        return None
+
+    path = parsed.path or ""
+    path_head, bang, _style = path.partition("!")
+    signed_match = _XHS_SIGNED_PATH_RE.match(path_head)
+    if signed_match:
+        return _normalize_xhs_file_key(signed_match.group(3))
+    if bang:
+        return _normalize_xhs_file_key(path_head)
+    return None
+
+
+def _build_clean_image_candidates(
+    fallback_url: str,
+    *,
+    file_id: object = None,
+    trace_id: object = None,
+) -> list[str]:
+    """构建无水印原图多级 CDN 候选链，并以原始签名链接作为最终兜底。"""
+    upgraded_fallback = _upgrade_https(fallback_url) if fallback_url.strip() else ""
+    url_key = _extract_xhs_file_key_from_url(upgraded_fallback) if upgraded_fallback else None
+    fid_key = _normalize_xhs_file_key(file_id)
+    tid_key = _normalize_xhs_file_key(trace_id)
+
+    raw_keys = [k for k in (url_key, fid_key, tid_key) if k]
+    # 优先保留带目录前缀（如 notes_pre_post/...、spectrum/...）的完整对象键
+    ordered_keys: list[str] = []
+    for want_prefix in (True, False):
+        for key in raw_keys:
+            if ("/" in key) == want_prefix and key not in ordered_keys:
+                ordered_keys.append(key)
+
+    candidates: list[str] = []
+    seen: set[str] = set()
+
+    def add(u: str) -> None:
+        if u and u not in seen:
+            seen.add(u)
+            candidates.append(u)
+
+    for key in ordered_keys:
+        for host in _XHS_CLEAN_IMAGE_HOSTS:
+            add(f"https://{host}/{key}")
+        # 当原图为 HEIF/AVIF（Pillow 不支持）或超过单图大小上限时，使用全分辨率无水印 JPEG 转码兜底
+        add(f"https://sns-img-hw.xhscdn.com/{key}?imageView2/2/format/jpg/q/92")
+        add(f"https://ci.xiaohongshu.com/{key}?imageView2/2/format/jpg")
+
+    if upgraded_fallback:
+        add(upgraded_fallback)
+
+    return candidates
 
 
 class XiaohongshuParser(BaseParser):
@@ -373,24 +527,36 @@ class XiaohongshuParser(BaseParser):
         return None, preload_dict
 
     @staticmethod
-    def _extract_image_urls(note: dict, preload: dict | None = None) -> list[str]:
-        urls: list[str] = []
-        seen: set[str] = set()
+    def _extract_image_candidates(
+        note: dict, preload: dict | None = None
+    ) -> list[list[str]]:
+        """提取每张图片的无水印 CDN 候选链（优先无水印原图，原 SSR 签名链接兜底）。"""
+        groups: list[list[str]] = []
+        seen_primary: set[str] = set()
 
-        def add_url(raw: object) -> None:
-            if not isinstance(raw, str) or not raw.strip():
+        def add_group(
+            raw_url: object,
+            *,
+            file_id: object = None,
+            trace_id: object = None,
+        ) -> None:
+            url_str = raw_url if isinstance(raw_url, str) else ""
+            candidates = _build_clean_image_candidates(
+                url_str, file_id=file_id, trace_id=trace_id
+            )
+            if not candidates:
                 return
-            upgraded = _upgrade_https(raw)
-            if upgraded not in seen:
-                seen.add(upgraded)
-                urls.append(upgraded)
+            primary = candidates[0]
+            if primary not in seen_primary:
+                seen_primary.add(primary)
+                groups.append(candidates)
 
         image_list = note.get("imageList")
         if isinstance(image_list, list):
             for item in image_list:
                 if not isinstance(item, dict):
                     continue
-                chosen: str | None = None
+                chosen: str = ""
                 info_list = item.get("infoList")
                 if isinstance(info_list, list):
                     for info in info_list:
@@ -410,17 +576,28 @@ class XiaohongshuParser(BaseParser):
                         if isinstance(val, str) and val.strip():
                             chosen = val
                             break
-                if chosen:
-                    add_url(chosen)
+                add_group(
+                    chosen,
+                    file_id=item.get("fileId"),
+                    trace_id=item.get("traceId"),
+                )
 
-        if not urls and isinstance(preload, dict):
+        if not groups and isinstance(preload, dict):
             preload_imgs = preload.get("imagesList")
             if isinstance(preload_imgs, list):
                 for item in preload_imgs:
                     if isinstance(item, dict):
-                        add_url(item.get("urlSizeLarge") or item.get("url"))
+                        add_group(
+                            item.get("urlSizeLarge") or item.get("url") or "",
+                            file_id=item.get("fileId"),
+                            trace_id=item.get("traceId"),
+                        )
 
-        return urls
+        return groups
+
+    @classmethod
+    def _extract_image_urls(cls, note: dict, preload: dict | None = None) -> list[str]:
+        return [group[0] for group in cls._extract_image_candidates(note, preload)]
 
     @staticmethod
     def _extract_video_urls(note: dict) -> list[str]:
@@ -584,6 +761,42 @@ class XiaohongshuParser(BaseParser):
 
         return await self._build_media_info(note_id, note, preload)
 
+    async def _fetch_image_candidates(
+        self,
+        candidates: list[str],
+        *,
+        headers: dict[str, str],
+        timeout: float,
+        proxy: str | None,
+        budget: ImageFetchBudget,
+        client: httpx.AsyncClient,
+    ) -> FetchedImage | None:
+        """按优先级尝试候选图片地址（无水印 CDN 原图 -> 无水印转码 -> 签名原链），并缓存结果。"""
+        clean_candidates = [u for u in candidates if isinstance(u, str) and u.strip()]
+        if not clean_candidates:
+            return None
+        cache_key = clean_candidates[0]
+        if cache_key in self._image_cache:
+            return self._image_cache[cache_key]
+
+        fetched: FetchedImage | None = None
+        for idx, candidate in enumerate(clean_candidates):
+            attempt_timeout = min(timeout, 15.0) if idx < len(clean_candidates) - 1 else timeout
+            fetched = await fetch_image_bytes(
+                candidate,
+                headers=headers,
+                timeout=attempt_timeout,
+                proxy=proxy,
+                max_bytes=self.IMAGE_MAX_BYTES,
+                budget=budget,
+                client=client,
+            )
+            if fetched is not None:
+                break
+
+        self._image_cache[cache_key] = fetched
+        return fetched
+
     async def _build_media_info(
         self,
         note_id: str,
@@ -628,14 +841,14 @@ class XiaohongshuParser(BaseParser):
                     if name and name not in tags:
                         tags.append(name)
 
-        image_urls = self._extract_image_urls(note, preload)
+        image_groups = self._extract_image_candidates(note, preload)
         note_type_raw = str(note.get("type") or "").strip().lower()
         video_urls = self._extract_video_urls(note) if note_type_raw == "video" else []
         is_video = bool(video_urls)
 
         media_urls: list[dict] = []
         if is_video:
-            cover = image_urls[0] if image_urls else None
+            cover = image_groups[0][0] if image_groups else None
             media_urls.append(
                 {
                     "url": video_urls[0],
@@ -645,49 +858,72 @@ class XiaohongshuParser(BaseParser):
                 }
             )
         else:
-            for img_url in image_urls:
-                media_urls.append({"url": img_url, "type": "image", "thumbnail": img_url})
+            for cands in image_groups:
+                entry: dict[str, object] = {
+                    "url": cands[0],
+                    "type": "image",
+                    "thumbnail": cands[0],
+                }
+                if len(cands) > 1:
+                    entry["backup_urls"] = cands[1:]
+                media_urls.append(entry)
 
-        # 预取头像与最多 4 张卡片预览图（并缓存原字节供 download_media 复用）
+        # 预取头像与最多 4 张卡片预览图（并缓存无水印原字节供 download_media 复用）
         img_headers = {
             "User-Agent": self.DESKTOP_HEADERS["User-Agent"],
             "Referer": "https://www.xiaohongshu.com/",
         }
         budget = ImageFetchBudget(self.IMAGE_TOTAL_MAX_BYTES)
         avatar_data_uri: str | None = None
-        if avatar_url:
-            fetched_avatar = await fetch_image_bytes(
-                avatar_url,
-                headers=img_headers,
-                timeout=min(timeout, 15),
-                proxy=proxy,
-                max_bytes=self.AVATAR_MAX_BYTES,
-            )
-            if fetched_avatar:
-                avatar_data_uri = fetched_avatar.data_uri
-
-        preview_candidates = image_urls[:1] if is_video else image_urls[:4]
+        preview_candidates = image_groups[:1] if is_video else image_groups[:4]
         preview_data_uris: list[str] = []
-        if preview_candidates:
-            semaphore = asyncio.Semaphore(self.IMAGE_CONCURRENCY)
 
-            async def prefetch_one(u: str) -> FetchedImage | None:
-                async with semaphore:
-                    fetched = await fetch_image_bytes(
-                        u,
-                        headers=img_headers,
-                        timeout=timeout,
-                        proxy=proxy,
-                        max_bytes=self.IMAGE_MAX_BYTES,
-                        budget=budget,
-                    )
-                    self._image_cache[u] = fetched
-                    return fetched
+        img_timeout = httpx.Timeout(
+            connect=min(float(timeout), 10.0),
+            read=min(float(timeout), 15.0),
+            write=min(float(timeout), 10.0),
+            pool=min(float(timeout), 10.0),
+        )
+        async with httpx.AsyncClient(
+            timeout=img_timeout,
+            proxy=proxy,
+            follow_redirects=False,
+        ) as img_client:
+            if avatar_url:
+                fetched_avatar = await fetch_image_bytes(
+                    avatar_url,
+                    headers=img_headers,
+                    timeout=min(timeout, 15),
+                    proxy=proxy,
+                    max_bytes=self.AVATAR_MAX_BYTES,
+                    client=img_client,
+                )
+                if fetched_avatar:
+                    avatar_data_uri = fetched_avatar.data_uri
 
-            fetched_list = await asyncio.gather(*(prefetch_one(u) for u in preview_candidates))
-            for item in fetched_list:
-                if item is not None:
-                    preview_data_uris.append(item.data_uri)
+            if preview_candidates:
+                semaphore = asyncio.Semaphore(self.IMAGE_CONCURRENCY)
+
+                async def prefetch_one(cands: list[str]) -> FetchedImage | None:
+                    async with semaphore:
+                        return await self._fetch_image_candidates(
+                            cands,
+                            headers=img_headers,
+                            timeout=timeout,
+                            proxy=proxy,
+                            budget=budget,
+                            client=img_client,
+                        )
+
+                fetched_list = await asyncio.gather(
+                    *(prefetch_one(cands) for cands in preview_candidates)
+                )
+                for item in fetched_list:
+                    if item is not None:
+                        compact = await asyncio.to_thread(
+                            make_card_preview_data_uri, item.data, max_side=1080
+                        )
+                        preview_data_uris.append(compact or item.data_uri)
 
         canonical_url = f"https://www.xiaohongshu.com/explore/{note_id}"
         return MediaInfo(
@@ -712,7 +948,7 @@ class XiaohongshuParser(BaseParser):
                 "collected_count": collects,
                 "ip_location": ip_location,
                 "preview_images": preview_data_uris,
-                "total_images": len(image_urls),
+                "total_images": len(image_groups),
             },
         )
 
@@ -754,31 +990,45 @@ class XiaohongshuParser(BaseParser):
                     break
             return files
 
-        image_urls = [
-            m["url"] for m in media_info.media_urls if m.get("type") == "image" and m.get("url")
+        image_entries = [
+            [m["url"], *_iter_str_candidates(m.get("backup_urls"))]
+            for m in media_info.media_urls
+            if m.get("type") == "image" and isinstance(m.get("url"), str) and m.get("url")
         ]
-        if not image_urls:
+        if not image_entries:
             return []
 
         budget = ImageFetchBudget(self.IMAGE_TOTAL_MAX_BYTES)
         semaphore = asyncio.Semaphore(self.IMAGE_CONCURRENCY)
 
-        async def fetch_one(url: str) -> FetchedImage | None:
-            if url in self._image_cache:
-                return self._image_cache[url]
-            async with semaphore:
-                fetched = await fetch_image_bytes(
-                    url,
-                    headers=headers,
-                    timeout=timeout,
-                    proxy=proxy,
-                    max_bytes=self.IMAGE_MAX_BYTES,
-                    budget=budget,
-                )
-                self._image_cache[url] = fetched
-                return fetched
+        img_timeout = httpx.Timeout(
+            connect=min(float(timeout), 10.0),
+            read=min(float(timeout), 15.0),
+            write=min(float(timeout), 10.0),
+            pool=min(float(timeout), 10.0),
+        )
+        async with httpx.AsyncClient(
+            timeout=img_timeout,
+            proxy=proxy,
+            follow_redirects=False,
+        ) as img_client:
 
-        results = await asyncio.gather(*(fetch_one(u) for u in image_urls))
+            async def fetch_one(cands: list[str]) -> FetchedImage | None:
+                primary = cands[0]
+                if primary in self._image_cache:
+                    return self._image_cache[primary]
+                async with semaphore:
+                    return await self._fetch_image_candidates(
+                        cands,
+                        headers=headers,
+                        timeout=timeout,
+                        proxy=proxy,
+                        budget=budget,
+                        client=img_client,
+                    )
+
+            results = await asyncio.gather(*(fetch_one(cands) for cands in image_entries))
+
         for idx, fetched in enumerate(results, start=1):
             if fetched is not None:
                 normalized = await normalize_image_for_chat(fetched)

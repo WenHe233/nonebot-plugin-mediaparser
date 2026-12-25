@@ -371,3 +371,138 @@ async def test_xiaohongshu_video_rejects_html_error_page_and_uses_backup(monkeyp
     files = await XiaohongshuParser().download_media(info)
     assert len(files) == 1
     assert files[0].data == video_bytes
+
+
+def test_replace_js_undefined_handles_set_map_date_nan_infinity():
+    raw = (
+        '{"pendingNoteIds":new Set([]),"cache":new Map([["a",1]]),'
+        '"ts":new Date(1700000000),"x":NaN,"y":Infinity,"z":-Infinity,'
+        '"literal":"new Set([]) undefined NaN"}'
+    )
+    cleaned = _replace_js_undefined(raw)
+    data = json.loads(cleaned)
+    assert data == {
+        "pendingNoteIds": [],
+        "cache": {},
+        "ts": None,
+        "x": None,
+        "y": None,
+        "z": None,
+        "literal": "new Set([]) undefined NaN",
+    }
+
+
+@pytest.mark.asyncio
+async def test_explore_ssr_with_new_set_and_watermark_free_cdn_rewrite(monkeypatch, xhs_config):
+    """验证 Explore SSR 含 new Set([]) 时不再误降级，且优先下载无水印原图 CDN。"""
+    clean_orig_bytes = _make_png_bytes(color=(10, 200, 100), size=(2400, 1800))
+    requested_urls: list[str] = []
+
+    state_js = (
+        '{"note":{"noteDetailMap":{"6b22487e0000000001020304":{"note":{'
+        '"type":"normal",'
+        '"title":"MyGO侦探主题｜要乐奈",'
+        '"desc":"无水印测试",'
+        '"time":1797408840000,'
+        '"user":{"nickname":"Rudra_tooriame","userId":"u1","avatar":""},'
+        '"imageList":[{'
+        '"fileId":"notes_pre_post/1040g3k83252l15uqk0004a17u1t7pm7fj6ufl70",'
+        '"traceId":"",'
+        '"infoList":['
+        '{"imageScene":"WB_PRV","url":"http://sns-webpic-qc.xhscdn.com/202612250918/aaaa1111bbbb2222cccc3333dddd4444/notes_pre_post/1040g3k83252l15uqk0004a17u1t7pm7fj6ufl70!nd_prv_wlteh_jpg_3"},'
+        '{"imageScene":"WB_DFT","url":"http://sns-webpic-qc.xhscdn.com/202612250918/11387a91951444ed78f442c72881fa14/notes_pre_post/1040g3k83252l15uqk0004a17u1t7pm7fj6ufl70!nd_dft_wlteh_jpg_3"}'
+        ']'
+        '}],'
+        '"video":undefined'
+        '}}}},"feed":{"pendingNoteIds":new Set([])}}'
+    )
+    explore_html = f"<html><script>window.__INITIAL_STATE__={state_js}</script></html>"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        requested_urls.append(url)
+        if "/explore/6b22487e0000000001020304" in url:
+            return httpx.Response(200, text=explore_html)
+        if "/discovery/item/" in url:
+            raise AssertionError("Explore SSR 成功时不应降级到移动端 Discovery SSR")
+        if url == "https://sns-img-hw.xhscdn.com/notes_pre_post/1040g3k83252l15uqk0004a17u1t7pm7fj6ufl70":
+            return httpx.Response(200, content=clean_orig_bytes)
+        return httpx.Response(404)
+
+    _install_transport(monkeypatch, handler)
+    parser = XiaohongshuParser()
+    info = await parser.parse("https://www.xiaohongshu.com/explore/6b22487e0000000001020304?xsec_token=TOK")
+
+    assert info.title == "MyGO侦探主题｜要乐奈"
+    assert info.media_urls[0]["url"] == (
+        "https://sns-img-hw.xhscdn.com/notes_pre_post/1040g3k83252l15uqk0004a17u1t7pm7fj6ufl70"
+    )
+    assert any("imageView2/2/format/jpg/q/92" in u for u in info.media_urls[0]["backup_urls"])
+    assert any("sns-webpic-qc.xhscdn.com" in u for u in info.media_urls[0]["backup_urls"])
+    # 卡片预览已生成且为轻量化 data: URI
+    assert len(info.extra["preview_images"]) == 1
+    assert info.extra["preview_images"][0].startswith("data:image/")
+
+    # download_media 复用预取缓存并输出原始高分辨率无水印图，不回退请求带水印链接
+    files = await parser.download_media(info)
+    assert len(files) == 1
+    assert files[0].data == clean_orig_bytes
+    assert not any("sns-webpic-qc.xhscdn.com" in u for u in requested_urls)
+
+
+@pytest.mark.asyncio
+async def test_watermark_free_cdn_falls_back_on_heif_or_404_to_clean_jpg_and_signed(
+    monkeypatch, xhs_config
+):
+    """原图节点返回非 Pillow 支持格式（如 HEIF）或 404 时，自动回退无水印转码链接。"""
+    clean_jpg_buf = io.BytesIO()
+    Image.new("RGB", (100, 80), color=(30, 60, 90)).save(clean_jpg_buf, format="JPEG")
+    clean_jpg_bytes = clean_jpg_buf.getvalue()
+    hit_urls: list[str] = []
+
+    state = {
+        "note": {
+            "noteDetailMap": {
+                "n999": {
+                    "note": {
+                        "type": "normal",
+                        "title": "Spectrum测试",
+                        "desc": "正文",
+                        "user": {"nickname": "画师", "avatar": ""},
+                        "imageList": [
+                            {
+                                "urlDefault": (
+                                    "https://sns-webpic-qc.xhscdn.com/202612250918/"
+                                    "11387a91951444ed78f442c72881fa14/"
+                                    "spectrum/1040g0k031abc!nd_dft_wlteh_webp_3"
+                                )
+                            }
+                        ],
+                    }
+                }
+            }
+        }
+    }
+    html_page = f"<html><script>window.__INITIAL_STATE__={json.dumps(state)}</script></html>"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        hit_urls.append(url)
+        if "/explore/n999" in url:
+            return httpx.Response(200, text=html_page)
+        if url.endswith("/spectrum/1040g0k031abc"):
+            # 模拟原始对象为 HEIC（Pillow 无法解码），触发回退到 imageView2 无水印 JPG
+            return httpx.Response(200, content=b"\x00\x00\x00\x18ftypheicfake")
+        if url == "https://sns-img-hw.xhscdn.com/spectrum/1040g0k031abc?imageView2/2/format/jpg/q/92":
+            return httpx.Response(200, content=clean_jpg_bytes)
+        return httpx.Response(404)
+
+    _install_transport(monkeypatch, handler)
+    parser = XiaohongshuParser()
+    info = await parser.parse("https://www.xiaohongshu.com/explore/n999?xsec_token=T")
+    files = await parser.download_media(info)
+
+    assert len(files) == 1
+    assert files[0].data == clean_jpg_bytes
+    assert "https://sns-img-hw.xhscdn.com/spectrum/1040g0k031abc?imageView2/2/format/jpg/q/92" in hit_urls
+    assert not any("sns-webpic-qc.xhscdn.com" in u for u in hit_urls)
