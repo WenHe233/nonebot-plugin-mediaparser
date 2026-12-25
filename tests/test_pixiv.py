@@ -1,3 +1,4 @@
+import asyncio
 import io
 import zipfile
 from types import SimpleNamespace
@@ -140,11 +141,14 @@ async def test_parse_maps_pixiv_ajax_fields_and_multipage_urls(monkeypatch, pixi
     assert result.tags == ["宫舞摩卡", "被り物"]
     assert result.media_count == 2
     assert result.thumbnail == (
-        "https://i.pixiv.re/img-master/img/2026/08/30/149057833_p0_master1200.jpg"
+        "https://i.pximg.net/img-master/img/2026/08/30/149057833_p0_master1200.jpg"
     )
     assert [media["url"] for media in result.media_urls] == [
-        "https://i.pixiv.re/img-original/img/2026/08/30/149057833_p0.jpg",
-        "https://i.pixiv.re/img-original/img/2026/08/30/149057833_p1.jpg",
+        "https://i.pximg.net/img-original/img/2026/08/30/149057833_p0.jpg",
+        "https://i.pximg.net/img-original/img/2026/08/30/149057833_p1.jpg",
+    ]
+    assert result.media_urls[0]["fallback_urls"] == [
+        "https://i.pximg.net/img-master/img/2026/08/30/149057833_p0_master1200.jpg"
     ]
     assert requests[0].url.params["lang"] == "zh"
     assert requests[0].headers["referer"].endswith("/artworks/149057833")
@@ -203,20 +207,20 @@ async def test_parse_restricted_work_derives_all_pages_without_cookie(
     assert result.content_rating == "r18"
     assert result.media_count == 4
     assert result.thumbnail == (
-        "https://i.pixiv.re/img-master/img/2026/08/30/17/49/20/"
+        "https://i.pximg.net/img-master/img/2026/08/30/17/49/20/"
         "149057833_p0_master1200.jpg"
     )
     assert [media["url"] for media in result.media_urls] == [
-        "https://i.pixiv.re/img-original/img/2026/08/30/17/49/20/"
+        "https://i.pximg.net/img-original/img/2026/08/30/17/49/20/"
         f"149057833_p{page}.jpg"
         for page in range(4)
     ]
     assert result.media_urls[0]["fallback_urls"] == [
-        "https://i.pixiv.re/img-original/img/2026/08/30/17/49/20/"
+        "https://i.pximg.net/img-original/img/2026/08/30/17/49/20/"
         "149057833_p0.png",
-        "https://i.pixiv.re/img-original/img/2026/08/30/17/49/20/"
+        "https://i.pximg.net/img-original/img/2026/08/30/17/49/20/"
         "149057833_p0.gif",
-        "https://i.pixiv.re/img-master/img/2026/08/30/17/49/20/"
+        "https://i.pximg.net/img-master/img/2026/08/30/17/49/20/"
         "149057833_p0_master1200.jpg",
     ]
     assert len(requests) == 1
@@ -299,6 +303,37 @@ async def test_parse_restricted_ugoira_falls_back_to_static_first_frame(
     assert result.media_urls[0]["type"] == "image"
 
 
+@pytest.mark.asyncio
+async def test_parse_restricted_ugoira_without_p0_anchor_derives_ugoira0(
+    monkeypatch, pixiv_config
+):
+    """现网 Ugoira 的 userIllusts.url 为 {id}_square1200.jpg（无 _p0），受限降级应正确派生 _ugoira0。"""
+    pixiv_config.media_parser_pixiv_r18_enabled = True
+    payload = _restricted_info_body(illust_type=2, page_count=1)
+    payload["body"]["userIllusts"]["149057833"]["url"] = (
+        "https://i.pximg.net/c/250x250_80_a2/img-master/img/"
+        "2026/12/22/06/07/53/149057833_square1200.jpg"
+    )
+
+    def handler(request: httpx.Request):
+        return _json_response(request, payload)
+
+    _install_transport(monkeypatch, handler)
+    result = await PixivParser().parse("149057833")
+
+    assert result.media_count == 1
+    assert result.media_urls[0]["url"] == (
+        "https://i.pximg.net/img-original/img/2026/12/22/06/07/53/149057833_ugoira0.jpg"
+    )
+    assert (
+        "https://i.pximg.net/img-master/img/2026/12/22/06/07/53/149057833_master1200.jpg"
+        in result.media_urls[0]["fallback_urls"]
+    )
+    assert result.thumbnail == (
+        "https://i.pximg.net/img-master/img/2026/12/22/06/07/53/149057833_master1200.jpg"
+    )
+
+
 def test_restricted_url_derivation_preserves_salted_filename():
     body = _restricted_info_body(page_count=2)["body"]
     body["userIllusts"]["149057833"]["url"] = (
@@ -324,7 +359,7 @@ def test_restricted_url_derivation_rejects_untrusted_anchor():
 
 
 @pytest.mark.asyncio
-async def test_parse_ugoira_uses_mirror_zip_and_frame_metadata(monkeypatch, pixiv_config):
+async def test_parse_ugoira_uses_direct_zip_and_frame_metadata(monkeypatch, pixiv_config):
     def handler(request: httpx.Request):
         if request.url.path.endswith("/pages"):
             return _json_response(request, _pages_body())
@@ -354,7 +389,7 @@ async def test_parse_ugoira_uses_mirror_zip_and_frame_metadata(monkeypatch, pixi
     assert result.media_urls == [
         {
             "url": (
-                "https://i.pixiv.re/img-zip-ugoira/img/2026/08/30/"
+                "https://i.pximg.net/img-zip-ugoira/img/2026/08/30/"
                 "149057833_ugoira600x600.zip"
             ),
             "type": "ugoira",
@@ -363,7 +398,7 @@ async def test_parse_ugoira_uses_mirror_zip_and_frame_metadata(monkeypatch, pixi
                 {"file": "000001.jpg", "delay": 80},
             ],
             "fallback_url": (
-                "https://i.pixiv.re/img-original/img/2026/08/30/149057833_p0.jpg"
+                "https://i.pximg.net/img-original/img/2026/08/30/149057833_p0.jpg"
             ),
         }
     ]
@@ -528,3 +563,186 @@ def test_mirror_rewrite_accepts_bare_host_and_full_origin():
     assert PixivParser._rewrite_pixiv_url(source, "http://mirror.example/") == (
         "http://mirror.example/img-original/example.jpg?token=1"
     )
+
+
+def test_host_priority_prefers_direct_on_default_and_custom_mirror_first():
+    assert PixivParser._resolve_host_origins("i.pixiv.re") == [
+        "https://i.pximg.net",
+        "https://i.pixiv.re",
+        "https://i.pixiv.cat",
+    ]
+    assert PixivParser._resolve_host_origins("") == [
+        "https://i.pximg.net",
+        "https://i.pixiv.re",
+        "https://i.pixiv.cat",
+    ]
+    assert PixivParser._resolve_host_origins("http://mirror.example/") == [
+        "http://mirror.example",
+        "https://i.pximg.net",
+        "https://i.pixiv.cat",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_download_failover_degrades_failing_host_and_remembers_r18_extension(
+    monkeypatch, pixiv_config
+):
+    """验证主机故障立即切换且记忆降级，R-18 多图 PNG 仅在首页探测一次 .jpg 404，后续页直接命中 .png。"""
+    requested: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request):
+        host = request.url.host
+        path = request.url.path
+        requested.append((host, path))
+        if host == "i.pximg.net":
+            return httpx.Response(502, request=request)
+        if path.endswith(".jpg"):
+            return httpx.Response(404, request=request)
+        if path.endswith(".png"):
+            return httpx.Response(
+                200,
+                request=request,
+                content=f"png-{path}".encode(),
+                headers={"Content-Type": "image/png"},
+            )
+        return httpx.Response(404, request=request)
+
+    _install_transport(monkeypatch, handler)
+    info = MediaInfo(
+        platform="pixiv",
+        content_rating="r18",
+        resource_id="149057833",
+        url="https://www.pixiv.net/artworks/149057833",
+        title="r18 multipage",
+        media_count=3,
+        media_urls=[
+            {
+                "url": f"https://i.pximg.net/img-original/img/2026/08/30/149057833_p{p}.jpg",
+                "fallback_urls": [
+                    f"https://i.pximg.net/img-original/img/2026/08/30/149057833_p{p}.png",
+                    f"https://i.pximg.net/img-original/img/2026/08/30/149057833_p{p}.gif",
+                    f"https://i.pximg.net/img-master/img/2026/08/30/149057833_p{p}_master1200.jpg",
+                ],
+                "type": "image",
+            }
+            for p in range(3)
+        ],
+    )
+
+    files = await PixivParser().download_media(info)
+    assert [f.filename for f in files] == [
+        "149057833_p0.png",
+        "149057833_p1.png",
+        "149057833_p2.png",
+    ]
+    assert sum(1 for host, _ in requested if host == "i.pximg.net") == 1
+    assert ("i.pixiv.re", "/img-original/img/2026/08/30/149057833_p1.jpg") not in requested
+    assert ("i.pixiv.re", "/img-original/img/2026/08/30/149057833_p2.jpg") not in requested
+
+
+@pytest.mark.asyncio
+async def test_download_custom_mirror_primary_with_direct_fallback(
+    monkeypatch, pixiv_config
+):
+    pixiv_config.media_parser_pixiv_mirror = "https://custom.mirror.test"
+    requested_hosts: list[str] = []
+
+    def handler(request: httpx.Request):
+        requested_hosts.append(request.url.host)
+        if request.url.host == "custom.mirror.test":
+            raise httpx.ConnectTimeout("mirror timeout", request=request)
+        return httpx.Response(
+            200,
+            request=request,
+            content=b"direct-ok",
+            headers={"Content-Type": "image/jpeg"},
+        )
+
+    _install_transport(monkeypatch, handler)
+    info = MediaInfo(
+        platform="pixiv",
+        resource_id="149057833",
+        url="https://www.pixiv.net/artworks/149057833",
+        title="custom",
+        media_count=1,
+        media_urls=[
+            {"url": "https://custom.mirror.test/img-original/149057833_p0.jpg", "type": "image"}
+        ],
+    )
+    files = await PixivParser().download_media(info)
+    assert len(files) == 1
+    assert files[0].data == b"direct-ok"
+    assert requested_hosts == ["custom.mirror.test", "i.pximg.net"]
+
+
+@pytest.mark.asyncio
+async def test_download_aborts_trickling_stream_at_wall_clock_deadline_and_fails_over(
+    monkeypatch, pixiv_config
+):
+    """模拟慢镜像持续滴水式返回数据（不触发单次 read timeout），验证墙钟总超时立即中断并切换主机。"""
+    pixiv_config.media_parser_timeout = 0.2
+    hit_hosts: list[str] = []
+
+    class TrickleStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for _ in range(50):
+                await asyncio.sleep(0.05)
+                yield b"x" * 16
+
+    async def handler(request: httpx.Request):
+        hit_hosts.append(request.url.host)
+        if request.url.host == "i.pximg.net":
+            return httpx.Response(
+                200,
+                request=request,
+                headers={"Content-Type": "image/jpeg"},
+                stream=TrickleStream(),
+            )
+        return httpx.Response(
+            200,
+            request=request,
+            content=b"fast-mirror-bytes",
+            headers={"Content-Type": "image/jpeg"},
+        )
+
+    _install_transport(monkeypatch, handler)
+    info = MediaInfo(
+        platform="pixiv",
+        resource_id="149057833",
+        url="https://www.pixiv.net/artworks/149057833",
+        title="slow",
+        media_count=1,
+        media_urls=[{"url": "https://i.pximg.net/149057833_p0.jpg", "type": "image"}],
+    )
+
+    files = await PixivParser().download_media(info)
+    assert len(files) == 1
+    assert files[0].data == b"fast-mirror-bytes"
+    assert hit_hosts == ["i.pximg.net", "i.pixiv.re"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_thumbnail_data_uri_inlines_preview_via_failover(
+    monkeypatch, pixiv_config
+):
+    img_buf = io.BytesIO()
+    Image.new("RGB", (800, 600), color=(40, 120, 200)).save(img_buf, format="JPEG")
+    img_bytes = img_buf.getvalue()
+
+    def handler(request: httpx.Request):
+        if request.url.host == "i.pximg.net":
+            return httpx.Response(503, request=request)
+        return httpx.Response(
+            200,
+            request=request,
+            content=img_bytes,
+            headers={"Content-Type": "image/jpeg"},
+        )
+
+    _install_transport(monkeypatch, handler)
+    uri = await PixivParser().fetch_thumbnail_data_uri(
+        "https://i.pximg.net/img-master/img/2026/08/30/149057833_p0_master1200.jpg",
+        referer="https://www.pixiv.net/artworks/149057833",
+    )
+    assert uri is not None
+    assert uri.startswith("data:image/jpeg;base64,")

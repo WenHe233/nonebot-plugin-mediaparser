@@ -1,8 +1,10 @@
 import base64
+import io
 from types import SimpleNamespace
 
 import pytest
 from nonebot.adapters.onebot.v11 import Message, MessageSegment
+from PIL import Image
 
 import nonebot_plugin_media_parser as plugin
 from nonebot_plugin_media_parser.models.media import MediaFile, MediaInfo
@@ -144,3 +146,115 @@ def test_media_info_core_contract(platform):
     assert info.platform == platform
     assert info.media_urls == []
     assert info.tags == []
+
+
+@pytest.mark.asyncio
+async def test_pixiv_card_reuses_downloaded_image_as_inline_data_uri():
+    buf = io.BytesIO()
+    Image.new("RGB", (320, 240), color=(20, 140, 220)).save(buf, format="PNG")
+    png_bytes = buf.getvalue()
+    captured_preview: dict[str, object] = {}
+
+    class FakePixivParser:
+        async def parse(self, resource_id: str) -> MediaInfo:
+            return MediaInfo(
+                platform="pixiv",
+                resource_id=resource_id,
+                url=f"https://www.pixiv.net/artworks/{resource_id}",
+                title="test",
+                thumbnail="https://i.pximg.net/img-master/1_p0_master1200.jpg",
+                media_count=1,
+                media_urls=[{"url": "https://i.pximg.net/img-original/1_p0.png", "type": "image"}],
+            )
+
+        async def download_media(self, media_info: MediaInfo) -> list[MediaFile]:
+            return [MediaFile(filename="1_p0.png", data=png_bytes, media_type="image")]
+
+        async def fetch_thumbnail_data_uri(self, *args, **kwargs):
+            raise AssertionError("已有下载首图时不应重复发起缩略图网络请求")
+
+    class FakeCardGenerator:
+        async def generate(self, media_info, preview_image_url=None, **kwargs):
+            captured_preview["url"] = preview_image_url
+            return b"card-png"
+
+    cfg = SimpleNamespace(
+        media_parser_translate_enabled=False,
+        media_parser_translate_api_key="",
+        media_parser_auto_translate_enabled=False,
+        media_parser_send_media=True,
+        media_parser_send_card=True,
+    )
+    perm = SimpleNamespace(
+        check_platform=lambda p: True,
+        check_translate_platform=lambda p: False,
+        check_auto_translate_platform=lambda p: False,
+    )
+
+    bundle = await plugin._parse_match_payload(
+        platform="pixiv",
+        resource_id="1",
+        parser=FakePixivParser(),
+        config=cfg,
+        permission_checker=perm,
+        card_generator=FakeCardGenerator(),
+        need_translate=False,
+    )
+    assert bundle is not None
+    assert bundle.card_image == b"card-png"
+    assert isinstance(captured_preview["url"], str)
+    assert captured_preview["url"].startswith("data:image/")
+
+
+@pytest.mark.asyncio
+async def test_pixiv_card_prefetches_thumbnail_when_send_media_disabled():
+    captured_preview: dict[str, object] = {}
+
+    class FakePixivParser:
+        async def parse(self, resource_id: str) -> MediaInfo:
+            return MediaInfo(
+                platform="pixiv",
+                resource_id=resource_id,
+                url=f"https://www.pixiv.net/artworks/{resource_id}",
+                title="test",
+                thumbnail="https://i.pximg.net/img-master/1_p0_master1200.jpg",
+                media_count=1,
+            )
+
+        async def download_media(self, media_info: MediaInfo) -> list[MediaFile]:
+            raise AssertionError("关闭 send_media 时不应下载全套媒体")
+
+        async def fetch_thumbnail_data_uri(self, url: str, *, referer: str | None = None):
+            assert url == "https://i.pximg.net/img-master/1_p0_master1200.jpg"
+            assert referer == "https://www.pixiv.net/artworks/1"
+            return "data:image/jpeg;base64,ZmFrZQ=="
+
+    class FakeCardGenerator:
+        async def generate(self, media_info, preview_image_url=None, **kwargs):
+            captured_preview["url"] = preview_image_url
+            return b"card-png"
+
+    cfg = SimpleNamespace(
+        media_parser_translate_enabled=False,
+        media_parser_translate_api_key="",
+        media_parser_auto_translate_enabled=False,
+        media_parser_send_media=False,
+        media_parser_send_card=True,
+    )
+    perm = SimpleNamespace(
+        check_platform=lambda p: True,
+        check_translate_platform=lambda p: False,
+        check_auto_translate_platform=lambda p: False,
+    )
+
+    bundle = await plugin._parse_match_payload(
+        platform="pixiv",
+        resource_id="1",
+        parser=FakePixivParser(),
+        config=cfg,
+        permission_checker=perm,
+        card_generator=FakeCardGenerator(),
+        need_translate=False,
+    )
+    assert bundle is not None
+    assert captured_preview["url"] == "data:image/jpeg;base64,ZmFrZQ=="

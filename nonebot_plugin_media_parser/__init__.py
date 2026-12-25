@@ -67,7 +67,7 @@ from .core.telegram import (
 from .core.translator import Translator
 from .models.media import MediaFile
 from .parsers.base import ContentRatingDisabledError, ParserUpstreamError
-from .utils.images import compose_horizontal
+from .utils.images import compose_horizontal, make_card_preview_data_uri
 
 __plugin_meta__ = PluginMetadata(
     name="媒体解析器",
@@ -491,6 +491,40 @@ class _ParsedBundle:
 _ParsedMatchPayload = _ParsedBundle
 
 
+async def _resolve_pixiv_card_preview(
+    parser: object,
+    media_info,
+    media_files: list[MediaFile],
+) -> str | None:
+    """为 Pixiv 卡片生成内联预览 data: URI，避免 Playwright 在无代理状态下直连远程图床阻塞。"""
+    thumbnail = media_info.thumbnail
+    if isinstance(thumbnail, str) and thumbnail.startswith("data:"):
+        return thumbnail
+
+    for file in media_files:
+        if file.media_type in ("image", "gif") and file.data:
+            data_uri = await asyncio.to_thread(
+                make_card_preview_data_uri, file.data, max_side=640
+            )
+            if data_uri:
+                return data_uri
+            break
+
+    fetch_thumb = getattr(parser, "fetch_thumbnail_data_uri", None)
+    if callable(fetch_thumb):
+        if not thumbnail:
+            return None
+        try:
+            return await fetch_thumb(thumbnail, referer=media_info.url)
+        except Exception as exc:
+            logger.warning(
+                f"[MediaParser] Pixiv 卡片缩略图预取失败，跳过预览图: error={type(exc).__name__}"
+            )
+            return None
+
+    return thumbnail
+
+
 async def _parse_match_payload(
     platform: str,
     resource_id: str,
@@ -578,9 +612,14 @@ async def _parse_match_payload(
     card_image: bytes | None = None
     if config.media_parser_send_card:
         try:
+            preview_image_url = media_info.thumbnail
+            if platform == "pixiv":
+                preview_image_url = await _resolve_pixiv_card_preview(
+                    parser, media_info, media_files
+                )
             card_options = {"twitter_stitched_image": stitched_image} if stitched_image else {}
             card_image = await card_generator.generate(
-                media_info, preview_image_url=media_info.thumbnail, **card_options
+                media_info, preview_image_url=preview_image_url, **card_options
             )
         except Exception:
             logger.exception(
