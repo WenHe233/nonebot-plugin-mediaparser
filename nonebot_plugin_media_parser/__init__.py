@@ -41,6 +41,12 @@ from .core.image_translator import ImageTranslationSession, chunk_text, text_seg
 from .core.link_router import LinkRouter
 from .core.media_processor import MediaProcessor
 from .core.message_intent import MessageIntent
+from .core.onebot_payload import (
+    aguard_onebot_segment,
+    estimate_forward_node_json_bytes,
+    max_ws_payload_bytes,
+    pack_forward_batches,
+)
 from .core.permission import PermissionChecker
 from .core.rate_limit import format_template, get_limiter, humanize_seconds
 from .core.relay import RelayService
@@ -320,31 +326,63 @@ async def send_as_forward(
     nickname: str = "媒体解析器",
     timeout: int = 120,
     retry_times: int = 0,
+    *,
+    max_ws_payload_bytes: int = 0,
+    modify_hash: bool = True,
+    limit_mb: int | None = None,
 ) -> DeliveryResult:
-    """将多条消息合并转发发送（OneBot V11）"""
+    """将多条消息合并转发发送（OneBot V11），按单帧负载预算自动分批。"""
     if not messages:
         return DeliveryResult()
 
-    forward_nodes = []
-    bot_id = int(bot.self_id)
+    guarded_messages = [
+        await aguard_onebot_segment(
+            msg,
+            max_ws_payload_bytes,
+            modify_hash=modify_hash,
+            limit_mb=limit_mb,
+        )
+        for msg in messages
+    ]
 
-    for msg in messages:
-        node = {
-            "type": "node",
-            "data": {
-                "name": nickname,
-                "uin": str(bot_id),
-                "content": Message(msg),
-            },
-        }
-        forward_nodes.append(node)
-
-    return await deliver(
-        lambda: bot.call_api(
-            "send_group_forward_msg", group_id=event.group_id, messages=forward_nodes
-        ),
-        count=len(messages), timeout=timeout, retry_times=retry_times,
+    bot_id = str(int(bot.self_id))
+    batches = pack_forward_batches(
+        guarded_messages,
+        lambda seg: estimate_forward_node_json_bytes(Message(seg), nickname, uin=bot_id),
+        max_ws_payload_bytes,
     )
+    if len(batches) > 1:
+        logger.info(
+            f"[MediaParser] 合并转发负载超出单帧预算，已自动拆分为 {len(batches)} 批发送: "
+            f"group_id={event.group_id}, total_nodes={len(guarded_messages)}"
+        )
+
+    total_result = DeliveryResult()
+    for batch_idx, batch in enumerate(batches):
+        forward_nodes = [
+            {
+                "type": "node",
+                "data": {
+                    "name": nickname,
+                    "uin": bot_id,
+                    "content": Message(msg),
+                },
+            }
+            for msg in batch
+        ]
+        batch_result = await deliver(
+            lambda nodes=forward_nodes: bot.call_api(
+                "send_group_forward_msg", group_id=event.group_id, messages=nodes
+            ),
+            count=len(batch),
+            timeout=timeout,
+            retry_times=retry_times,
+        )
+        total_result += batch_result
+        if batch_idx < len(batches) - 1:
+            await asyncio.sleep(0.5)
+
+    return total_result
 
 
 async def report_delivery(
@@ -1942,15 +1980,31 @@ async def dispatch_messages(
     platform: str,
     resource_id: str,
 ) -> DeliveryResult:
+    ws_payload_limit = max_ws_payload_bytes(config)
+    limit_mb = getattr(config, "media_parser_onebot_max_ws_payload_mb", 32)
+    modify_hash = getattr(config, "media_parser_modify_hash", True)
     if config.media_parser_forward_message and isinstance(event, GroupMessageEvent):
         result = await send_as_forward(
-            bot, event, messages_to_send, nickname="媒体解析", timeout=120,
+            bot,
+            event,
+            messages_to_send,
+            nickname="媒体解析",
+            timeout=120,
             retry_times=config.media_parser_forward_retry_times,
+            max_ws_payload_bytes=ws_payload_limit,
+            modify_hash=modify_hash,
+            limit_mb=limit_mb,
         )
     else:
         result = DeliveryResult()
         for index, msg in enumerate(messages_to_send, start=1):
-            item_result = await deliver(lambda msg=msg: bot.send(event, msg))
+            guarded_msg = await aguard_onebot_segment(
+                msg,
+                ws_payload_limit,
+                modify_hash=modify_hash,
+                limit_mb=limit_mb,
+            )
+            item_result = await deliver(lambda msg=guarded_msg: bot.send(event, msg))
             if item_result.status != "success":
                 logger.warning(
                     f"[MediaParser] 逐条发送未完成: platform={platform}, "

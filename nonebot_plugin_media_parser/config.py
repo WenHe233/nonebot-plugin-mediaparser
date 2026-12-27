@@ -58,6 +58,8 @@ class MediaParserConfig(BaseModel):
     # 是否使用合并转发发送（减少刷屏）
     media_parser_forward_message: bool = False
     media_parser_forward_retry_times: int = 0
+    # OneBot WebSocket 单帧 JSON 最大负载预算（MiB，0 表示不限制；用于自动拆分超大合并转发并防止触发 NapCat Max payload size exceeded）
+    media_parser_onebot_max_ws_payload_mb: int = Field(default=32, ge=0)
     # Telegram 普通会话（群组 / 超级群 / 话题群 / 非转发私聊）是否对媒体与文本启用防剧透遮罩（Spoiler）
     media_parser_telegram_spoiler: bool = False
     # 私聊来源转发（Relay）总开关（双端在线时支持 QQ <-> Telegram 跨平台同步转发）

@@ -22,6 +22,7 @@ from PIL import Image, UnidentifiedImageError
 
 from ..config import get_config
 from ..models.media import MediaFile, MediaInfo
+from ..utils.images import make_card_preview_data_uri
 from ..utils.nga_content import RenderedContent, render_nga_content
 from .base import BaseParser
 
@@ -878,7 +879,18 @@ class NgaParser(BaseParser):
             if not fetched:
                 return '<span class="nga-image-placeholder">图片加载失败</span>'
             class_name = "nga-smiley" if "nga-smiley" in match.group(0) else "nga-inline-img"
-            return f'<img class="{class_name}" src="{fetched.data_uri}" alt="">'
+            if class_name == "nga-inline-img":
+                src = (
+                    make_card_preview_data_uri(
+                        fetched.data,
+                        max_side=1440,
+                        max_raw_bytes=256 * 1024,
+                    )
+                    or fetched.data_uri
+                )
+            else:
+                src = fetched.data_uri
+            return f'<img class="{class_name}" src="{src}" alt="">'
 
         return pattern.sub(replace, content)
 
@@ -999,7 +1011,7 @@ class NgaParser(BaseParser):
             timeout,
             proxy,
         )
-        html_content = self._inline_fetched_images(html_content)
+        html_content = await asyncio.to_thread(self._inline_fetched_images, html_content)
 
         try:
             fetched_avatar = await self._fetch_image(

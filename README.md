@@ -18,7 +18,7 @@
 - 🌐 **翻译功能**：支持手动翻译与自动翻译，按平台独立开关，兼容 OpenAI 接口
 - 📝 **图片翻译**：链接附带“翻译图片”，或附图、回复图片/相册/合并转发记录触发，按图片编号返回译文
 - 🧩 **推特横向拼图**：链接附带“横向拼图”，卡片完整横排，并额外发送无缝拼接图
-- 📦 **合并转发与相册聚合**：OneBot 支持合并转发防刷屏（含超时保护）；Telegram 自动将多图/视频聚合为原生相册（`sendMediaGroup`），超限图片自动无损转为原文件发送
+- 📦 **合并转发与相册聚合**：OneBot 支持合并转发防刷屏（含超时保护、单帧 WebSocket 负载保护与自动分批拆分，防止大体积多图/长图触发 NapCat `Max payload size exceeded` 断连）；Telegram 自动将多图/视频聚合为原生相册（`sendMediaGroup`），超限图片自动无损转为原文件发送
 - 🫣 **Telegram 防剧透遮罩（Spoiler）**：提供普通会话（`MEDIA_PARSER_TELEGRAM_SPOILER`）与私聊来源转发（`MEDIA_PARSER_TELEGRAM_RELAY_SPOILER`）两项独立开关，可同时为图片、视频、动图以及文本/标题添加原生模糊遮罩
 - 📨 **双端独立与跨平台私聊转发（Cross-Platform Relay）**：QQ 与 Telegram 分别拥有独立的群黑白名单、转发来源/目标及限速豁免配置；双端同时在线时，QQ 私聊触发转发（含实时转发与 `合并转发`…`end` 录制模式）可同时同步到 QQ 群/私聊与 Telegram 群/私聊（反之亦然），且链接与图片翻译仅执行一次
 - 🚦 **速率限制**：用户级滑动窗口配额（小时/日）+ 单条消息链接数上限 + QQ/Telegram 独立群与用户豁免名单 + SQLite 持久化；超额提示模板可定制
@@ -202,6 +202,7 @@ MEDIA_PARSER_SEND_MEDIA=true
 MEDIA_PARSER_MODIFY_HASH=true
 MEDIA_PARSER_CONVERT_TO_GIF=true
 MEDIA_PARSER_FORWARD_MESSAGE=false
+MEDIA_PARSER_ONEBOT_MAX_WS_PAYLOAD_MB=32
 MEDIA_PARSER_TELEGRAM_SPOILER=false
 MEDIA_PARSER_RELAY_ENABLED=false
 MEDIA_PARSER_RELAY_SOURCE_USER_ID=[]
@@ -407,6 +408,7 @@ nonebot-plugin-mediaparser/
     │   ├── link_router.py          # 链接识别 & 解析器路由
     │   ├── media_processor.py      # 哈希修改 & 文件处理
     │   ├── message_intent.py       # 消息关键词意图识别（翻译/横向拼图等）
+    │   ├── onebot_payload.py       # OneBot WebSocket 单帧负载保护与合并转发自动分批
     │   ├── permission.py           # 权限 & 平台开关检查（OneBot & Telegram）
     │   ├── rate_limit.py           # 速率限制（SQLite 滑动窗口）
     │   ├── relay.py                # OneBot 私聊来源转发与录制

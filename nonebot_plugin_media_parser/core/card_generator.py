@@ -4,6 +4,7 @@
 使用 nonebot-plugin-htmlrender 生成预览卡片
 """
 
+import asyncio
 import base64
 import io
 import re
@@ -15,6 +16,7 @@ from PIL import Image
 
 from ..config import get_config
 from ..models.media import MediaInfo
+from ..utils.images import compress_oversized_card
 from ..utils.remote_media import DEFAULT_USER_AGENT, fetch_image_bytes
 from ..utils.text import html_to_plain_text
 from ..utils.twitter_context import iter_twitter_contexts
@@ -154,29 +156,30 @@ class CardGenerator:
         """
         # GitHub 平台直接返回官方 OpenGraph 预览图（失败时降级到通用卡片）
         if media_info.platform == "github":
-            return await self._generate_github_preview(media_info)
+            pic = await self._generate_github_preview(media_info)
+            return await asyncio.to_thread(compress_oversized_card, pic)
 
         fonts_css = await self._ensure_fonts(self._visible_text(media_info))
         # 推特平台使用专用模板
         if media_info.platform == "twitter":
-            return await self._generate_twitter(
+            pic = await self._generate_twitter(
                 media_info, preview_image_url, twitter_stitched_image, fonts_css=fonts_css
             )
-
         # NGA 平台使用专用模板
-        if media_info.platform == "nga":
-            return await self._generate_nga(media_info, fonts_css=fonts_css)
-
+        elif media_info.platform == "nga":
+            pic = await self._generate_nga(media_info, fonts_css=fonts_css)
         # 小红书平台使用专用模板
-        if media_info.platform == "xiaohongshu":
-            return await self._generate_xiaohongshu(media_info, fonts_css=fonts_css)
-
+        elif media_info.platform == "xiaohongshu":
+            pic = await self._generate_xiaohongshu(media_info, fonts_css=fonts_css)
         # 小黑盒平台使用专用模板
-        if media_info.platform == "xiaoheihe":
-            return await self._generate_xiaoheihe(media_info, fonts_css=fonts_css)
-
+        elif media_info.platform == "xiaoheihe":
+            pic = await self._generate_xiaoheihe(media_info, fonts_css=fonts_css)
         # 其他平台使用通用模板
-        return await self._generate_generic(media_info, preview_image_url, fonts_css=fonts_css)
+        else:
+            pic = await self._generate_generic(
+                media_info, preview_image_url, fonts_css=fonts_css
+            )
+        return await asyncio.to_thread(compress_oversized_card, pic)
 
     async def _generate_generic(
         self, media_info: MediaInfo, preview_image_url: str | None = None, *, fonts_css: str = ""
@@ -548,21 +551,21 @@ class CardGenerator:
         )
 
         if max_height <= 0:
-            return pic
+            return await asyncio.to_thread(compress_oversized_card, pic)
 
         try:
             with Image.open(io.BytesIO(pic)) as img:
                 rendered_height = img.height
         except Exception:
-            return pic
+            return await asyncio.to_thread(compress_oversized_card, pic)
 
         if rendered_height <= max_height:
-            return pic
+            return await asyncio.to_thread(compress_oversized_card, pic)
 
         # 超过上限：启用底部渐隐与截断提示重新渲染（预留充足顶栏/横幅/底栏高度，保证成品 <= max_height）
         chrome_css = 190 if width >= 600 else 220
         truncated_body_cap = max(80, int(max_height / scale) - chrome_css)
-        return await template_to_pic(
+        truncated_pic = await template_to_pic(
             template_path=str(self.template_path),
             template_name="github_readme.html.jinja2",
             templates={
@@ -577,6 +580,7 @@ class CardGenerator:
             wait=2,
             device_scale_factor=scale,
         )
+        return await asyncio.to_thread(compress_oversized_card, truncated_pic)
 
     @staticmethod
     def _format_number(num: int | str | None) -> str:

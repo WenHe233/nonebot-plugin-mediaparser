@@ -342,13 +342,14 @@ class GithubParser(BaseParser):
 
         from ..core.card_generator import CardGenerator
 
-        png_bytes = await CardGenerator().generate_github_readme(render_info)
+        readme_bytes = await CardGenerator().generate_github_readme(render_info)
+        readme_ext = "jpg" if readme_bytes[:2] == b"\xff\xd8" else "png"
         safe_owner = _SAFE_SEGMENT_RE.sub("_", owner)
         safe_repo = _SAFE_SEGMENT_RE.sub("_", repo)
         return [
             MediaFile(
-                filename=f"github_{safe_owner}_{safe_repo}_readme.png",
-                data=png_bytes,
+                filename=f"github_{safe_owner}_{safe_repo}_readme.{readme_ext}",
+                data=readme_bytes,
                 media_type="image",
             )
         ]

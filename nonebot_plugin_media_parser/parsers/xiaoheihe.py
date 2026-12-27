@@ -14,6 +14,7 @@ from nonebot import logger
 
 from ..config import get_config
 from ..models.media import MediaFile, MediaInfo
+from ..utils.images import make_card_preview_data_uri
 from ..utils.remote_media import (
     DEFAULT_USER_AGENT,
     FetchedImage,
@@ -349,7 +350,16 @@ class XiaoheiheParser(BaseParser):
                     budget=budget,
                 )
                 self._image_cache[url] = fetched
-                image_data_uris[url] = fetched.data_uri if fetched else None
+                if fetched is None:
+                    image_data_uris[url] = None
+                else:
+                    preview_uri = await asyncio.to_thread(
+                        make_card_preview_data_uri,
+                        fetched.data,
+                        max_side=1440,
+                        max_raw_bytes=256 * 1024,
+                    )
+                    image_data_uris[url] = preview_uri or fetched.data_uri
 
         if inline_targets:
             await asyncio.gather(*(prefetch_image(u) for u in inline_targets))
