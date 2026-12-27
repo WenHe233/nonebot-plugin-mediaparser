@@ -18,6 +18,7 @@ RUN if [ "$USE_CN_MIRROR" = "true" ]; then \
 
 # 基于 Python 3.11 镜像
 FROM python:3.11-slim
+LABEL org.opencontainers.image.licenses="LicenseRef-MITNC-1.1"
 
 ARG USE_CN_MIRROR=false
 ARG CN_APT_MIRROR=mirrors.ustc.edu.cn

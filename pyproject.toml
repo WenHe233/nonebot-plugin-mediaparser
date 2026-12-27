@@ -5,7 +5,7 @@ description = "Nonebot2 媒体解析插件 - 支持 Twitter/Pixiv/E-hentai/NGA/J
 authors = [
     {name = "Wen_He"}
 ]
-license = "LicenseRef-MITNC-1.0"
+license = "LicenseRef-MITNC-1.1"
 license-files = ["LICENSE"]
 readme = "README.md"
 requires-python = ">=3.10"

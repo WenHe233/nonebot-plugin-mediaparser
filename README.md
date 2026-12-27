@@ -527,4 +527,4 @@ if media_info.platform == "mysite":
 
 ## 许可证
 
-[MITNC-1.0](LICENSE)
+[MITNC-1.1](LICENSE)
