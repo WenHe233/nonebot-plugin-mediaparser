@@ -10,8 +10,11 @@ from ..config import MediaParserConfig
 from .delivery import DeliveryReports, DeliveryResult, deliver
 from .media_processor import MediaProcessor
 from .onebot_payload import (
+    SINGLE_SEGMENT_WRAPPER_OVERHEAD,
+    UNIQUE_IMAGE_JSON_OVERHEAD_BYTES,
     asplit_onebot_message,
     estimate_forward_node_json_bytes,
+    forward_node_wrapper_overhead,
     max_ws_payload_bytes,
     pack_forward_batches,
 )
@@ -259,10 +262,17 @@ class RelayService:
             report_prefix=report_prefix,
         )
 
-    async def _prepare_messages_for_onebot(self, messages: list[Message]) -> list[Message]:
+    async def _prepare_messages_for_onebot(
+        self,
+        messages: list[Message],
+        *,
+        wrapper_overhead: int = SINGLE_SEGMENT_WRAPPER_OVERHEAD,
+        unique_image: bool = False,
+    ) -> list[Message]:
         ws_payload_limit = max_ws_payload_bytes(self.config)
         limit_mb = getattr(self.config, "media_parser_onebot_max_ws_payload_mb", 32)
         modify_hash = getattr(self.config, "media_parser_modify_hash", True)
+        extra_image_overhead = UNIQUE_IMAGE_JSON_OVERHEAD_BYTES if unique_image else 0
         prepared: list[Message] = []
         for message in messages:
             if not message:
@@ -274,6 +284,8 @@ class RelayService:
                         ws_payload_limit,
                         modify_hash=modify_hash,
                         limit_mb=limit_mb,
+                        wrapper_overhead=wrapper_overhead,
+                        extra_image_overhead=extra_image_overhead,
                     )
                 )
             else:
@@ -288,19 +300,33 @@ class RelayService:
         already_built: bool = False,
         report_prefix: str = "",
     ) -> DeliveryReports:
-        relay_messages = (
-            [self._clone_message(message) for message in messages]
-            if already_built
-            else [await self.build_relay_message(bot, message) for message in messages]
+        relay_messages = [
+            message
+            for message in (
+                [self._clone_message(message) for message in messages]
+                if already_built
+                else [await self.build_relay_message(bot, message) for message in messages]
+            )
+            if message
+        ]
+        group_ids = self._target_group_ids()
+        private_ids = self._target_private_ids()
+        if not relay_messages or not (group_ids or private_ids):
+            return {}
+        bot_id = str(int(bot.self_id))
+        unique_image = bool(
+            group_ids and getattr(self.config, "media_parser_relay_unique_image", False)
         )
         relay_messages = await self._prepare_messages_for_onebot(
-            [message for message in relay_messages if message]
+            relay_messages,
+            wrapper_overhead=forward_node_wrapper_overhead("我的消息", uin=bot_id),
+            unique_image=unique_image,
         )
         if not relay_messages:
             return {}
 
         reports: DeliveryReports = {}
-        for group_id in self._target_group_ids():
+        for group_id in group_ids:
             result = await self._send_group_forward_with_retry(
                 bot,
                 group_id,
@@ -309,12 +335,13 @@ class RelayService:
                 timeout=120,
                 retry_times=self.config.media_parser_forward_retry_times,
                 fallback_to_direct=True,
+                _already_prepared=True,
             )
             reports[f"{report_prefix}群 {group_id}"] = result
             self._log_result(f"group_id={group_id}", result)
             await asyncio.sleep(1)
 
-        for user_id in self._target_private_ids():
+        for user_id in private_ids:
             result = await self._send_private_forward_with_retry(
                 bot,
                 user_id,
@@ -323,6 +350,7 @@ class RelayService:
                 timeout=120,
                 retry_times=self.config.media_parser_forward_retry_times,
                 fallback_to_direct=True,
+                _already_prepared=True,
             )
             reports[f"{report_prefix}私聊 {user_id}"] = result
             self._log_result(f"user_id={user_id}", result)
@@ -337,12 +365,32 @@ class RelayService:
         *,
         report_prefix: str = "",
     ) -> DeliveryReports:
-        prepared_messages = await self._prepare_messages_for_onebot(messages)
+        non_empty = [message for message in messages if message]
+        group_ids = self._target_group_ids()
+        private_ids = self._target_private_ids()
+        if not non_empty or not (group_ids or private_ids):
+            return {}
+        use_group_forward = bool(
+            group_ids and use_forward and self.config.media_parser_forward_message
+        )
+        wrapper_overhead = (
+            forward_node_wrapper_overhead(nickname, uin=str(int(bot.self_id)))
+            if use_group_forward
+            else SINGLE_SEGMENT_WRAPPER_OVERHEAD
+        )
+        unique_image = bool(
+            group_ids and getattr(self.config, "media_parser_relay_unique_image", False)
+        )
+        prepared_messages = await self._prepare_messages_for_onebot(
+            non_empty,
+            wrapper_overhead=wrapper_overhead,
+            unique_image=unique_image,
+        )
         if not prepared_messages:
             return {}
 
         reports: DeliveryReports = {}
-        for group_id in self._target_group_ids():
+        for group_id in group_ids:
             if use_forward and self.config.media_parser_forward_message:
                 result = await self._send_group_forward_with_retry(
                     bot,
@@ -351,16 +399,25 @@ class RelayService:
                     nickname=nickname,
                     timeout=120,
                     retry_times=self.config.media_parser_forward_retry_times,
+                    _already_prepared=True,
                 )
             else:
-                result = await self._send_direct(bot, prepared_messages, group_id=group_id)
+                result = await self._send_direct(
+                    bot,
+                    prepared_messages,
+                    group_id=group_id,
+                    _already_prepared=True,
+                )
             reports[f"{report_prefix}群 {group_id}"] = result
             self._log_result(f"group_id={group_id}", result)
             await asyncio.sleep(1)
 
-        for user_id in self._target_private_ids():
+        for user_id in private_ids:
             reports[f"{report_prefix}私聊 {user_id}"] = await self._send_direct(
-                bot, prepared_messages, user_id=user_id
+                bot,
+                prepared_messages,
+                user_id=user_id,
+                _already_prepared=True,
             )
             self._log_result(f"user_id={user_id}", reports[f"{report_prefix}私聊 {user_id}"])
         return reports
@@ -374,16 +431,28 @@ class RelayService:
             )
 
     async def _send_direct(
-        self, bot: Bot, messages: list[Message], *,
-        group_id: int | None = None, user_id: int | None = None,
+        self,
+        bot: Bot,
+        messages: list[Message],
+        *,
+        group_id: int | None = None,
+        user_id: int | None = None,
+        _already_prepared: bool = False,
     ) -> DeliveryResult:
-        prepared = await self._prepare_messages_for_onebot(messages)
+        unique_image = bool(
+            group_id is not None and getattr(self.config, "media_parser_relay_unique_image", False)
+        )
+        prepared = (
+            messages
+            if _already_prepared
+            else await self._prepare_messages_for_onebot(messages, unique_image=unique_image)
+        )
         result = DeliveryResult()
         for message in prepared:
             async def send(message=message):
                 content = (
                     self._uniquify_message(message)
-                    if group_id is not None and self.config.media_parser_relay_unique_image
+                    if unique_image
                     else self._clone_message(message)
                 )
                 target = {"group_id": group_id} if group_id is not None else {"user_id": user_id}
@@ -467,18 +536,32 @@ class RelayService:
         retry_times: int,
         *,
         fallback_to_direct: bool = False,
+        _already_prepared: bool = False,
     ) -> DeliveryResult:
-        prepared = await self._prepare_messages_for_onebot(messages)
+        bot_id = str(int(bot.self_id))
+        unique_image = bool(getattr(self.config, "media_parser_relay_unique_image", False))
+        prepared = (
+            messages
+            if _already_prepared
+            else await self._prepare_messages_for_onebot(
+                messages,
+                wrapper_overhead=forward_node_wrapper_overhead(nickname, uin=bot_id),
+                unique_image=unique_image,
+            )
+        )
         if not prepared:
             return DeliveryResult()
 
         ws_payload_limit = max_ws_payload_bytes(self.config)
-        bot_id = str(int(bot.self_id))
-        unique_image = bool(getattr(self.config, "media_parser_relay_unique_image", False))
         batches = pack_forward_batches(
             prepared,
             lambda msg: estimate_forward_node_json_bytes(msg, nickname, uin=bot_id)
-            + (48 * sum(1 for seg in msg if seg.type == "image") if unique_image else 0),
+            + (
+                UNIQUE_IMAGE_JSON_OVERHEAD_BYTES
+                * sum(1 for seg in msg if seg.type == "image")
+                if unique_image
+                else 0
+            ),
             ws_payload_limit,
         )
         if len(batches) > 1:
@@ -498,7 +581,9 @@ class RelayService:
                 retry_times=retry_times,
             )
             if batch_result.status == "failure" and fallback_to_direct:
-                batch_result = await self._send_direct(bot, batch, group_id=group_id)
+                batch_result = await self._send_direct(
+                    bot, batch, group_id=group_id, _already_prepared=True
+                )
             total_result += batch_result
             if batch_idx < len(batches) - 1:
                 await asyncio.sleep(0.5)
@@ -514,13 +599,22 @@ class RelayService:
         retry_times: int,
         *,
         fallback_to_direct: bool = False,
+        _already_prepared: bool = False,
     ) -> DeliveryResult:
-        prepared = await self._prepare_messages_for_onebot(messages)
+        bot_id = str(int(bot.self_id))
+        prepared = (
+            messages
+            if _already_prepared
+            else await self._prepare_messages_for_onebot(
+                messages,
+                wrapper_overhead=forward_node_wrapper_overhead(nickname, uin=bot_id),
+                unique_image=False,
+            )
+        )
         if not prepared:
             return DeliveryResult()
 
         ws_payload_limit = max_ws_payload_bytes(self.config)
-        bot_id = str(int(bot.self_id))
         batches = pack_forward_batches(
             prepared,
             lambda msg: estimate_forward_node_json_bytes(msg, nickname, uin=bot_id),
@@ -543,7 +637,9 @@ class RelayService:
                 retry_times=retry_times,
             )
             if batch_result.status == "failure" and fallback_to_direct:
-                batch_result = await self._send_direct(bot, batch, user_id=user_id)
+                batch_result = await self._send_direct(
+                    bot, batch, user_id=user_id, _already_prepared=True
+                )
             total_result += batch_result
             if batch_idx < len(batches) - 1:
                 await asyncio.sleep(0.5)

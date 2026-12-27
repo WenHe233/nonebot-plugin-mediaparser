@@ -44,6 +44,7 @@ from .core.message_intent import MessageIntent
 from .core.onebot_payload import (
     aguard_onebot_segment,
     estimate_forward_node_json_bytes,
+    forward_node_wrapper_overhead,
     max_ws_payload_bytes,
     pack_forward_batches,
 )
@@ -335,17 +336,19 @@ async def send_as_forward(
     if not messages:
         return DeliveryResult()
 
+    bot_id = str(int(bot.self_id))
+    wrapper_overhead = forward_node_wrapper_overhead(nickname, uin=bot_id)
     guarded_messages = [
         await aguard_onebot_segment(
             msg,
             max_ws_payload_bytes,
             modify_hash=modify_hash,
             limit_mb=limit_mb,
+            wrapper_overhead=wrapper_overhead,
         )
         for msg in messages
     ]
 
-    bot_id = str(int(bot.self_id))
     batches = pack_forward_batches(
         guarded_messages,
         lambda seg: estimate_forward_node_json_bytes(Message(seg), nickname, uin=bot_id),

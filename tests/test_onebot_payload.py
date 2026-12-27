@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+import websockets
 from nonebot.adapters.onebot.v11 import (
     GroupMessageEvent,
     Message,
@@ -26,6 +27,8 @@ from nonebot_plugin_media_parser.core import card_generator as card_module
 from nonebot_plugin_media_parser.core.card_generator import CardGenerator
 from nonebot_plugin_media_parser.core.delivery import DeliveryResult
 from nonebot_plugin_media_parser.core.onebot_payload import (
+    _build_oversized_notice,
+    _effective_segment_budget,
     estimate_forward_node_json_bytes,
     estimate_message_json_bytes,
     estimate_segment_json_bytes,
@@ -42,8 +45,10 @@ from nonebot_plugin_media_parser.parsers.nga import NgaParser
 from nonebot_plugin_media_parser.parsers.xiaoheihe import XiaoheiheParser
 from nonebot_plugin_media_parser.utils import remote_media
 from nonebot_plugin_media_parser.utils.images import (
+    MAX_JPEG_DIMENSION,
     compress_image_to_budget,
     compress_oversized_card,
+    make_card_preview_data_uri,
 )
 
 
@@ -613,3 +618,292 @@ async def test_xiaoheihe_and_nga_slim_inline_previews_while_keeping_original_dow
     assert 'class="nga-inline-img" src="data:image/jpeg;base64,' in rendered
     assert 'class="nga-smiley" src="data:image/png;base64,' in rendered
     assert nga_parser._image_cache[url_big].data == big_png
+
+
+@pytest.mark.asyncio
+async def test_relay_unique_image_respects_budget_on_multi_image_direct_and_forward_boundary(
+    monkeypatch,
+):
+    from nonebot_plugin_media_parser.core import relay as relay_module
+
+    budget = 20_000
+    eff = _effective_segment_budget(budget)
+    monkeypatch.setattr(relay_module, "max_ws_payload_bytes", lambda _cfg: budget)
+
+    # 1. 构造含 16 张 PNG 的单条消息，其原始 JSON 恰好贴近 effective_budget（未计入 unique_image 增量）
+    rng = random.Random(99)
+    imgs: list[MessageSegment] = []
+    for _ in range(15):
+        im = Image.frombytes("RGB", (16, 16), rng.randbytes(16 * 16 * 3))
+        buf = io.BytesIO()
+        im.save(buf, format="PNG")
+        imgs.append(MessageSegment.image(buf.getvalue()))
+    cur_len = estimate_message_json_bytes(Message(imgs))
+    needed_raw = ((eff - cur_len - 2 - 10 - 107) // 4) * 3
+    pad_png = b"\x89PNG\r\n\x1a\n" + b"A" * max(16, needed_raw - 16) + b"\x00\x00\x00\x00IEND"
+    imgs.append(MessageSegment.image(pad_png))
+    boundary_msg = Message(imgs)
+    assert estimate_message_json_bytes(boundary_msg) <= eff
+
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_call_api(api: str, **kwargs):
+        calls.append((api, kwargs))
+        return {}
+
+    bot = SimpleNamespace(self_id="999", call_api=AsyncMock(side_effect=fake_call_api))
+    cfg = MediaParserConfig(
+        media_parser_modify_hash=False,
+        media_parser_relay_unique_image=True,
+        media_parser_relay_target_group_ids={10, 11},
+    )
+
+    # 直发路径：必须计入每图 +48B 哈希增量并自动拆分，每帧严格 <= budget，且双群哈希互异
+    reports_direct = await RelayService(cfg).forward_message(bot, boundary_msg)
+    assert all(r.status == "success" for r in reports_direct.values())
+    assert len(calls) >= 4  # 每群至少拆为 2 帧
+    group_payloads: dict[int, list[str]] = {10: [], 11: []}
+    for api, kw in calls:
+        assert api == "send_group_msg"
+        assert _real_api_frame_bytes(api, **kw) <= budget
+        group_payloads[kw["group_id"]].extend(
+            seg.data["file"] for seg in kw["message"] if seg.type == "image"
+        )
+    assert len(group_payloads[10]) == 16 and len(group_payloads[11]) == 16
+    assert group_payloads[10] != group_payloads[11]
+
+    # 录制合并转发路径：同样必须严格 <= budget
+    calls.clear()
+    reports_fwd = await RelayService(cfg).forward_recording(
+        bot, [boundary_msg], already_built=True
+    )
+    assert all(r.status == "success" for r in reports_fwd.values())
+    assert len(calls) >= 4
+    for api, kw in calls:
+        assert api == "send_group_forward_msg"
+        assert _real_api_frame_bytes(api, **kw) <= budget
+
+    # 2. 单张大图贴近预算边界（差 10 字节）：开启 unique_image 时必须预留 48B 触发压缩
+    single_big_png = _make_noisy_png(120, 100)
+    single_seg = MessageSegment.image(single_big_png)
+    tight_budget = estimate_segment_json_bytes(single_seg) + 512 + 10
+    monkeypatch.setattr(relay_module, "max_ws_payload_bytes", lambda _cfg: tight_budget)
+    calls.clear()
+    await RelayService(cfg).forward_message(bot, Message(single_seg))
+    assert len(calls) == 2
+    for api, kw in calls:
+        assert _real_api_frame_bytes(api, **kw) <= tight_budget
+
+
+@pytest.mark.asyncio
+async def test_send_as_forward_long_nickname_respects_payload_budget():
+    big_png = _make_noisy_png(180, 140)
+    seg = MessageSegment.image(big_png)
+    # 预算刚好容纳 seg + 512B，但放不下 150 个中文字符（JSON 转义约 900B）的超长昵称
+    budget = estimate_segment_json_bytes(seg) + 600
+    long_nickname = "超长自定义合并转发昵称" * 15
+
+    captured: list[tuple[str, dict]] = []
+
+    async def fake_call_api(api: str, **kwargs):
+        captured.append((api, kwargs))
+        return {}
+
+    bot = SimpleNamespace(self_id="999", call_api=AsyncMock(side_effect=fake_call_api))
+    result = await plugin.send_as_forward(
+        bot,
+        _group_event(),
+        [seg],
+        nickname=long_nickname,
+        max_ws_payload_bytes=budget,
+    )
+    assert result == DeliveryResult(sent=1)
+    assert len(captured) == 1
+    api, kw = captured[0]
+    assert _real_api_frame_bytes(api, **kw) <= budget
+
+
+def test_oversized_notice_reserve_band_and_bool_config():
+    # bool 不应被误解释为 1 MiB
+    assert max_ws_payload_bytes(SimpleNamespace(media_parser_onebot_max_ws_payload_mb=True)) == 0
+    assert max_ws_payload_bytes(SimpleNamespace(media_parser_onebot_max_ws_payload_mb=False)) == 0
+
+    cfg32 = MediaParserConfig(media_parser_onebot_max_ws_payload_mb=32)
+    eff32 = max_ws_payload_bytes(cfg32)
+    # 23.5 MB 视频编码后约 31.3 MB：位于安全预算(30.4 MB)与配置上限(32 MB)之间，提示应自洽
+    raw_23_5 = int(23.5 * 1024 * 1024)
+    enc_23_5 = (raw_23_5 * 4) // 3 + 80
+    notice = _build_oversized_notice("视频", raw_23_5, enc_23_5, eff32, 32)
+    text = notice.data["text"]
+    assert "23.5 MB" in text
+    assert "31.3 MB" in text
+    assert "安全预算 30.4 MB / 上限 32 MB" in text
+
+    # 编码后确实超过 32 MB 时，保持简洁的 32 MB 上限文案
+    raw_26 = 26 * 1024 * 1024
+    enc_26 = (raw_26 * 4) // 3 + 80
+    notice2 = _build_oversized_notice("视频", raw_26, enc_26, eff32, 32)
+    assert "单帧限制（32 MB）" in notice2.data["text"]
+
+
+def test_make_card_preview_data_uri_opaque_rgba_vs_transparent_rgba():
+    # 不透明 RGBA 大 PNG（alpha 全为 255，如常见截图导出）：直接转轻量化 JPEG
+    rng = random.Random(55)
+    rgb_img = Image.frombytes("RGB", (600, 600), rng.randbytes(600 * 600 * 3))
+    opaque_rgba = rgb_img.convert("RGBA")
+    buf_opaque = io.BytesIO()
+    opaque_rgba.save(buf_opaque, format="PNG")
+    opaque_png = buf_opaque.getvalue()
+    assert len(opaque_png) > 256 * 1024
+
+    uri_opaque = make_card_preview_data_uri(opaque_png, max_side=1440, max_raw_bytes=256 * 1024)
+    assert uri_opaque is not None
+    assert uri_opaque.startswith("data:image/jpeg;base64,")
+    assert len(uri_opaque) < len(opaque_png)
+
+    # 含真实透明像素的 RGBA 大图：保留透明通道 PNG（<= 1 MiB）
+    trans_rgba = Image.new("RGBA", (600, 600), (0, 0, 0, 0))
+    trans_rgba.paste((255, 80, 80, 255), (100, 100, 500, 500))
+    buf_trans = io.BytesIO()
+    trans_rgba.save(buf_trans, format="PNG")
+    trans_png = buf_trans.getvalue()
+    uri_trans = make_card_preview_data_uri(trans_png, max_side=400, max_raw_bytes=1024)
+    assert uri_trans is not None
+    assert uri_trans.startswith("data:image/png;base64,")
+
+
+def test_compress_image_to_budget_exif_rotation_and_tall_65535_clamp():
+    # 1. EXIF Orientation=6（旋转 90°）：800x400 校正后应变为 400x800
+    orig = Image.new("RGB", (800, 400), (30, 60, 90))
+    exif = orig.getexif()
+    exif[274] = 6
+    buf_rot = io.BytesIO()
+    orig.save(buf_rot, format="JPEG", exif=exif.tobytes(), quality=95)
+    compressed_rot = compress_image_to_budget(buf_rot.getvalue(), max_bytes=50_000)
+    assert compressed_rot is not None
+    with Image.open(io.BytesIO(compressed_rot)) as im:
+        assert im.format == "JPEG"
+        assert im.size == (400, 800)
+
+    # 2. 超高长图（超过 libjpeg 65535px 限制，总像素 < MAX_COMPRESS_PIXELS）：自动钳制到 <= 65000px
+    tall = Image.new("RGB", (480, 68_000), (20, 22, 26))
+    for y in range(0, 68_000, 200):
+        tall.paste((220, 200, 180), (10, y, 470, y + 30))
+    buf_tall = io.BytesIO()
+    tall.save(buf_tall, format="PNG")
+    compressed_tall = compress_image_to_budget(
+        buf_tall.getvalue(),
+        max_bytes=4 * 1024 * 1024,
+        preserve_text_sharpness=True,
+    )
+    assert compressed_tall is not None
+    with Image.open(io.BytesIO(compressed_tall)) as im:
+        assert im.format == "JPEG"
+        assert im.height <= MAX_JPEG_DIMENSION
+        assert im.width > 0
+
+
+@pytest.mark.asyncio
+async def test_real_websocket_reverse_transport_enforces_max_payload(monkeypatch):
+    """使用真实本地 WebSocket 连接模拟 NapCat 反向 WS 客户端的 max_size 上限。"""
+    ws_cap = 32 * 1024  # 32 KiB 严格上限，等价模拟 NapCat ~50 MiB maxPayload
+    segs = [MessageSegment.image(bytes([i % 256]) * 6000) for i in range(6)]
+
+    # --- 1. 关闭保护（max_ws_payload_bytes=0）：单帧超限，真实 WS 客户端因 PayloadTooBig 断开 ---
+    server_ws_holder: list = []
+    connected = asyncio.Event()
+
+    async def server_handler(ws):
+        server_ws_holder.append(ws)
+        connected.set()
+        try:
+            async for _ in ws:
+                pass
+        except websockets.ConnectionClosed:
+            pass
+
+    async with websockets.serve(server_handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        async with websockets.connect(f"ws://127.0.0.1:{port}", max_size=ws_cap) as client_ws:
+            await connected.wait()
+            srv_ws = server_ws_holder[-1]
+
+            async def raw_call_api(api: str, **kwargs):
+                payload = json.dumps(
+                    {"action": api, "params": kwargs, "echo": "1"},
+                    cls=DataclassEncoder,
+                )
+                await srv_ws.send(payload)
+                return {}
+
+            bot_unprotected = SimpleNamespace(self_id="999", call_api=raw_call_api)
+            await plugin.send_as_forward(
+                bot_unprotected,
+                _group_event(),
+                segs,
+                nickname="媒体解析",
+                max_ws_payload_bytes=0,
+            )
+            with pytest.raises(websockets.exceptions.ConnectionClosedError) as exc_info:
+                await asyncio.wait_for(client_ws.recv(), timeout=5)
+            close_frame = exc_info.value.sent or exc_info.value.rcvd
+            assert close_frame is not None and close_frame.code == 1009
+
+    # --- 2. 开启保护：dispatch_messages 自动分批，真实 WS 客户端无断连完整接收全部节点 ---
+    received_frames: list[dict] = []
+    server_ws_holder.clear()
+    connected.clear()
+
+    async def server_handler_ok(ws):
+        server_ws_holder.append(ws)
+        connected.set()
+        try:
+            async for _ in ws:
+                pass
+        except websockets.ConnectionClosed:
+            pass
+
+    async with websockets.serve(server_handler_ok, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        async with websockets.connect(f"ws://127.0.0.1:{port}", max_size=ws_cap) as client_ws:
+            await connected.wait()
+            srv_ws = server_ws_holder[-1]
+
+            async def protected_call_api(api: str, **kwargs):
+                payload = json.dumps(
+                    {"action": api, "params": kwargs, "echo": "2"},
+                    cls=DataclassEncoder,
+                )
+                await srv_ws.send(payload)
+                raw_recv = await asyncio.wait_for(client_ws.recv(), timeout=5)
+                assert len(raw_recv.encode("utf-8")) <= ws_cap
+                received_frames.append(json.loads(raw_recv))
+                return {}
+
+            bot_protected = SimpleNamespace(
+                self_id="999",
+                call_api=protected_call_api,
+                send=AsyncMock(),
+            )
+            cfg = MediaParserConfig(
+                media_parser_forward_message=True,
+                media_parser_onebot_max_ws_payload_mb=1,
+            )
+            monkeypatch.setattr(plugin, "max_ws_payload_bytes", lambda _cfg: ws_cap)
+
+            result = await plugin.dispatch_messages(
+                bot_protected,
+                _group_event(),
+                segs,
+                cfg,
+                "xiaoheihe",
+                "ws_test",
+            )
+            assert result == DeliveryResult(sent=6)
+            assert len(received_frames) >= 2
+            received_files = [
+                node["data"]["content"][0]["data"]["file"]
+                for frame in received_frames
+                for node in frame["params"]["messages"]
+            ]
+            assert received_files == [seg.data["file"] for seg in segs]

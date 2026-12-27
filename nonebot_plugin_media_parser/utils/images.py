@@ -160,18 +160,19 @@ def make_card_preview_data_uri(
                     if has_alpha:
                         rgba = img.convert("RGBA")
                         try:
-                            png_buf = io.BytesIO()
-                            rgba.save(png_buf, format="PNG", optimize=True)
-                            png_bytes = png_buf.getvalue()
-                            if len(png_bytes) <= max(max_raw_bytes, 1024 * 1024):
-                                encoded = base64.b64encode(png_bytes).decode("ascii")
-                                return f"data:image/png;base64,{encoded}"
+                            alpha_min, _ = rgba.getchannel("A").getextrema()
+                            if alpha_min < 255:
+                                png_buf = io.BytesIO()
+                                rgba.save(png_buf, format="PNG", optimize=True)
+                                png_bytes = png_buf.getvalue()
+                                if len(png_bytes) <= max(max_raw_bytes, 1024 * 1024):
+                                    encoded = base64.b64encode(png_bytes).decode("ascii")
+                                    return f"data:image/png;base64,{encoded}"
                             rgb = Image.new("RGB", rgba.size, (30, 30, 30))
                             try:
                                 rgb.paste(rgba, mask=rgba.getchannel("A"))
-                                jpg_buf = io.BytesIO()
-                                rgb.save(jpg_buf, format="JPEG", quality=quality, optimize=True)
-                                encoded = base64.b64encode(jpg_buf.getvalue()).decode("ascii")
+                                jpg_bytes = _encode_jpeg(rgb, quality=quality, subsampling=2)
+                                encoded = base64.b64encode(jpg_bytes).decode("ascii")
                                 return f"data:image/jpeg;base64,{encoded}"
                             finally:
                                 rgb.close()
@@ -180,9 +181,8 @@ def make_card_preview_data_uri(
 
                     rgb = img.convert("RGB")
                     try:
-                        jpg_buf = io.BytesIO()
-                        rgb.save(jpg_buf, format="JPEG", quality=quality, optimize=True)
-                        encoded = base64.b64encode(jpg_buf.getvalue()).decode("ascii")
+                        jpg_bytes = _encode_jpeg(rgb, quality=quality, subsampling=2)
+                        encoded = base64.b64encode(jpg_bytes).decode("ascii")
                         return f"data:image/jpeg;base64,{encoded}"
                     finally:
                         rgb.close()

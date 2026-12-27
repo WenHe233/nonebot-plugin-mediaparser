@@ -872,22 +872,26 @@ class NgaParser(BaseParser):
             r'<img class="nga-(?:smiley|inline-img)" src="([^"]+)"[^>]*>',
             re.IGNORECASE,
         )
+        preview_cache: dict[str, str] = {}
 
         def replace(match: re.Match) -> str:
-            normalized = self._normalize_avatar_url(html.unescape(match.group(1)))
-            fetched = self._image_cache.get(normalized or "")
+            normalized = self._normalize_avatar_url(html.unescape(match.group(1))) or ""
+            fetched = self._image_cache.get(normalized)
             if not fetched:
                 return '<span class="nga-image-placeholder">图片加载失败</span>'
             class_name = "nga-smiley" if "nga-smiley" in match.group(0) else "nga-inline-img"
             if class_name == "nga-inline-img":
-                src = (
-                    make_card_preview_data_uri(
-                        fetched.data,
-                        max_side=1440,
-                        max_raw_bytes=256 * 1024,
+                src = preview_cache.get(normalized)
+                if src is None:
+                    src = (
+                        make_card_preview_data_uri(
+                            fetched.data,
+                            max_side=1440,
+                            max_raw_bytes=256 * 1024,
+                        )
+                        or fetched.data_uri
                     )
-                    or fetched.data_uri
-                )
+                    preview_cache[normalized] = src
             else:
                 src = fetched.data_uri
             return f'<img class="{class_name}" src="{src}" alt="">'

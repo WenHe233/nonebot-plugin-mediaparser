@@ -24,6 +24,7 @@ DEFAULT_MAX_WS_PAYLOAD_MB = 32
 DEFAULT_MAX_NODES_PER_BATCH = 100
 API_ENVELOPE_OVERHEAD = 256
 SINGLE_SEGMENT_WRAPPER_OVERHEAD = 512
+UNIQUE_IMAGE_JSON_OVERHEAD_BYTES = 48
 _IMAGE_SEGMENT_JSON_OVERHEAD = 256
 _HASH_MODIFY_RESERVE_BYTES = 64
 _JSON_CHUNK_SIZE = 65536
@@ -37,7 +38,7 @@ def max_ws_payload_bytes(config: object) -> int:
     JSON 封装与转义安全余量，确保实际发出的帧严格不超过设定上限。
     """
     raw_mb = getattr(config, "media_parser_onebot_max_ws_payload_mb", DEFAULT_MAX_WS_PAYLOAD_MB)
-    if raw_mb is None:
+    if raw_mb is None or isinstance(raw_mb, bool):
         return 0
     try:
         mb = int(raw_mb)
@@ -132,9 +133,25 @@ def estimate_forward_node_json_bytes(
     )
 
 
-def _effective_segment_budget(max_payload_bytes: int) -> int:
-    overhead = min(SINGLE_SEGMENT_WRAPPER_OVERHEAD, max_payload_bytes // 4)
-    return max(1, max_payload_bytes - overhead)
+def forward_node_wrapper_overhead(
+    nickname: str,
+    *,
+    uin: str = "10000000000",
+) -> int:
+    """计算单个合并转发节点（含外层 API 封装、自定义昵称与 uin）的 JSON 包装开销。"""
+    node_shell = estimate_forward_node_json_bytes(Message(), nickname, uin=uin)
+    return max(SINGLE_SEGMENT_WRAPPER_OVERHEAD, API_ENVELOPE_OVERHEAD + node_shell)
+
+
+def _effective_segment_budget(
+    max_payload_bytes: int,
+    *,
+    wrapper_overhead: int = SINGLE_SEGMENT_WRAPPER_OVERHEAD,
+) -> int:
+    overhead = max(0, int(wrapper_overhead))
+    if max_payload_bytes <= overhead:
+        return 1
+    return max_payload_bytes - overhead
 
 
 def _effective_batch_budget(max_payload_bytes: int) -> int:
@@ -142,11 +159,23 @@ def _effective_batch_budget(max_payload_bytes: int) -> int:
     return max(1, max_payload_bytes - overhead)
 
 
-def segment_exceeds_budget(segment: MessageSegment, max_payload_bytes: int) -> bool:
+def segment_exceeds_budget(
+    segment: MessageSegment,
+    max_payload_bytes: int,
+    *,
+    wrapper_overhead: int = SINGLE_SEGMENT_WRAPPER_OVERHEAD,
+    extra_image_overhead: int = 0,
+) -> bool:
     """判断单个消息段是否超出单帧负载预算。"""
     if max_payload_bytes <= 0:
         return False
-    return estimate_segment_json_bytes(segment) > _effective_segment_budget(max_payload_bytes)
+    per_seg_extra = max(0, int(extra_image_overhead)) if segment.type == "image" else 0
+    effective_budget = max(
+        1,
+        _effective_segment_budget(max_payload_bytes, wrapper_overhead=wrapper_overhead)
+        - per_seg_extra,
+    )
+    return estimate_segment_json_bytes(segment) > effective_budget
 
 
 def _extract_inline_base64_str(segment: MessageSegment) -> str | None:
@@ -234,10 +263,13 @@ def _build_oversized_notice(
     max_payload_bytes: int,
     limit_mb: int | None,
 ) -> MessageSegment:
-    limit_text = _format_limit(max_payload_bytes, limit_mb)
     limit_compare_bytes = (
         limit_mb * 1024 * 1024 if (limit_mb is not None and limit_mb > 0) else max_payload_bytes
     )
+    if limit_mb is not None and limit_mb > 0 and encoded_bytes <= limit_compare_bytes:
+        limit_text = f"安全预算 {_format_size(max_payload_bytes)} / 上限 {limit_mb} MB"
+    else:
+        limit_text = _format_limit(max_payload_bytes, limit_mb)
     if raw_bytes is not None and raw_bytes > 0:
         if raw_bytes <= limit_compare_bytes:
             size_desc = f"{_format_size(raw_bytes)}，编码后约 {_format_size(encoded_bytes)}"
@@ -274,6 +306,8 @@ def guard_onebot_segment(
     *,
     modify_hash: bool = True,
     limit_mb: int | None = None,
+    wrapper_overhead: int = SINGLE_SEGMENT_WRAPPER_OVERHEAD,
+    extra_image_overhead: int = 0,
 ) -> MessageSegment:
     """
     保护单个 OneBot 消息段不超出 WebSocket 单帧预算：
@@ -283,7 +317,12 @@ def guard_onebot_segment(
     if max_payload_bytes <= 0:
         return segment
 
-    effective_budget = _effective_segment_budget(max_payload_bytes)
+    per_seg_extra = max(0, int(extra_image_overhead)) if segment.type == "image" else 0
+    effective_budget = max(
+        1,
+        _effective_segment_budget(max_payload_bytes, wrapper_overhead=wrapper_overhead)
+        - per_seg_extra,
+    )
     seg_bytes = estimate_segment_json_bytes(segment)
     if seg_bytes <= effective_budget:
         return segment
@@ -373,9 +412,16 @@ async def aguard_onebot_segment(
     *,
     modify_hash: bool = True,
     limit_mb: int | None = None,
+    wrapper_overhead: int = SINGLE_SEGMENT_WRAPPER_OVERHEAD,
+    extra_image_overhead: int = 0,
 ) -> MessageSegment:
     """异步包装：仅当单段确实超限时才卸载到线程池执行重压缩，避免阻塞事件循环。"""
-    if max_payload_bytes <= 0 or not segment_exceeds_budget(segment, max_payload_bytes):
+    if max_payload_bytes <= 0 or not segment_exceeds_budget(
+        segment,
+        max_payload_bytes,
+        wrapper_overhead=wrapper_overhead,
+        extra_image_overhead=extra_image_overhead,
+    ):
         return segment
     return await asyncio.to_thread(
         guard_onebot_segment,
@@ -383,21 +429,40 @@ async def aguard_onebot_segment(
         max_payload_bytes,
         modify_hash=modify_hash,
         limit_mb=limit_mb,
+        wrapper_overhead=wrapper_overhead,
+        extra_image_overhead=extra_image_overhead,
     )
 
 
-def _split_guarded_message(guarded: Message, max_payload_bytes: int) -> list[Message]:
+def _segment_effective_bytes(segment: MessageSegment, extra_image_overhead: int) -> int:
+    extra = max(0, int(extra_image_overhead)) if segment.type == "image" else 0
+    return estimate_segment_json_bytes(segment) + extra
+
+
+def _split_guarded_message(
+    guarded: Message,
+    max_payload_bytes: int,
+    *,
+    wrapper_overhead: int = SINGLE_SEGMENT_WRAPPER_OVERHEAD,
+    extra_image_overhead: int = 0,
+) -> list[Message]:
     if not guarded:
         return []
-    body_budget = _effective_segment_budget(max_payload_bytes)
-    if estimate_message_json_bytes(guarded) <= body_budget:
+    body_budget = _effective_segment_budget(
+        max_payload_bytes, wrapper_overhead=wrapper_overhead
+    )
+    extra_img = max(0, int(extra_image_overhead))
+    total_extra = (
+        extra_img * sum(1 for seg in guarded if seg.type == "image") if extra_img else 0
+    )
+    if estimate_message_json_bytes(guarded) + total_extra <= body_budget:
         return [guarded]
 
     chunks: list[Message] = []
     current = Message()
     current_bytes = 2  # "[]"
     for seg in guarded:
-        seg_bytes = estimate_segment_json_bytes(seg)
+        seg_bytes = _segment_effective_bytes(seg, extra_img)
         added = seg_bytes if not current else seg_bytes + 2
         if current and current_bytes + added > body_budget:
             chunks.append(current)
@@ -417,6 +482,8 @@ def split_onebot_message(
     *,
     modify_hash: bool = True,
     limit_mb: int | None = None,
+    wrapper_overhead: int = SINGLE_SEGMENT_WRAPPER_OVERHEAD,
+    extra_image_overhead: int = 0,
 ) -> list[Message]:
     """对单条可能包含多个大媒体段的 Message 执行逐段保护，并在总负载超限时按顺序拆分。"""
     if not message:
@@ -430,11 +497,18 @@ def split_onebot_message(
                 max_payload_bytes,
                 modify_hash=modify_hash,
                 limit_mb=limit_mb,
+                wrapper_overhead=wrapper_overhead,
+                extra_image_overhead=extra_image_overhead,
             )
             for seg in message
         ]
     )
-    return _split_guarded_message(guarded, max_payload_bytes)
+    return _split_guarded_message(
+        guarded,
+        max_payload_bytes,
+        wrapper_overhead=wrapper_overhead,
+        extra_image_overhead=extra_image_overhead,
+    )
 
 
 async def asplit_onebot_message(
@@ -443,6 +517,8 @@ async def asplit_onebot_message(
     *,
     modify_hash: bool = True,
     limit_mb: int | None = None,
+    wrapper_overhead: int = SINGLE_SEGMENT_WRAPPER_OVERHEAD,
+    extra_image_overhead: int = 0,
 ) -> list[Message]:
     """`split_onebot_message` 的异步版本，避免超大静态图压缩阻塞事件循环。"""
     if not message:
@@ -457,9 +533,16 @@ async def asplit_onebot_message(
                 max_payload_bytes,
                 modify_hash=modify_hash,
                 limit_mb=limit_mb,
+                wrapper_overhead=wrapper_overhead,
+                extra_image_overhead=extra_image_overhead,
             )
         )
-    return _split_guarded_message(guarded, max_payload_bytes)
+    return _split_guarded_message(
+        guarded,
+        max_payload_bytes,
+        wrapper_overhead=wrapper_overhead,
+        extra_image_overhead=extra_image_overhead,
+    )
 
 
 def pack_forward_batches(
